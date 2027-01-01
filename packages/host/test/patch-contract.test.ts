@@ -48,3 +48,29 @@ test("the graph of a run that was given its values can be saved, and runs withou
   const again = String((await at.ok("run", "--from", "kept")).run);
   assert.match((await asked(at, again))["a"] ?? "", /greet Ann/u);
 });
+
+test("a patch goes on from the one before it, and a run with a default that no text uses any more can be saved and started", async () => {
+  const at = at0();
+  const run = await started(at, { required: ["who"], defaults: { tone: "warm" } }, "greet {run.who} {run.tone}", { who: "Ann" });
+  await at.ok("amend", run, "--patch", '{"nodes":{"a":{"goal":"greet {run.who}"}}}');
+  await at.ok("amend", run, "--patch", '{"nodes":{"b":{"goal":"tell {run.who}"}}}');
+  await at.ok("save", "kept", "--run", run);
+  const prompts = await asked(at, run);
+  assert.match(prompts["a"] ?? "", /greet Ann(?! warm)/u);
+  assert.match(prompts["b"] ?? "", /tell Ann/u);
+  const again = String((await at.ok("run", "--from", "kept")).run);
+  assert.match((await asked(at, again))["b"] ?? "", /tell Ann/u);
+});
+
+test("a run of a saved graph with `params` takes a patch, and can be saved and started without them", async () => {
+  const at = at0();
+  const graph = at.file("p.json", { name: "p", params: { WHO: { kind: "pin" }, TONE: { kind: "tune", domain: ["warm", "dry"], default: "warm" } },
+    nodes: [GATE, { id: "a", type: "agent", goal: "greet {run.WHO} {run.TONE}", after: ["g"] }, { id: "b", type: "agent", goal: "tell", after: ["a"] }] });
+  await at.ok("save", "typed", graph);
+  const run = String((await at.ok("run", "--from", "typed", "--values", '{"WHO":"Ann"}')).run);
+  await at.ok("amend", run, "--patch", '{"nodes":{"b":{"goal":"tell it"}}}');
+  await at.ok("save", "kept", "--run", run);
+  assert.match((await asked(at, run))["b"] ?? "", /tell it/u);
+  const again = String((await at.ok("run", "--from", "kept")).run);
+  assert.match((await asked(at, again))["a"] ?? "", /greet Ann warm/u);
+});
