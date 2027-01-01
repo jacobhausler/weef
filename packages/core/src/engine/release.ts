@@ -1,3 +1,4 @@
+import { waitersOn } from "../grammar/graph-walk.ts";
 import { nodeId } from "../grammar/wire.ts";
 import { MISSING, resolveRef } from "./resolve.ts";
 import type { JsonValue, Node, NodeId } from "../grammar/types.ts";
@@ -57,8 +58,8 @@ function deadSet(nodes: readonly Node[], states: ReadonlyMap<NodeId, ReadStatus>
 type ReleaseLaw = {
   readonly depsOk: (node: Node) => boolean;
   readonly depsRes: (node: Node) => boolean;
-  /** Every step of its `after` is over, or can never come. */
-  readonly noneToCome: (node: Node) => boolean;
+  /** The steps before it that are not over and may yet come. */
+  readonly toCome: (node: Node) => readonly NodeId[];
   /** The steps of its `after` that hold a step back now. */
   readonly holdsBack: (node: Node) => readonly NodeId[];
 };
@@ -73,15 +74,17 @@ export function releaseLaw(
   const dead = deadSet(nodes, states, byId);
   // Its answers are never kept between questions: a plan commits to `states` and asks again before it
   // builds a new law, so a kept answer would hold back an agent that may now run.
-  const orderOk = (id: NodeId): boolean => {
+  const heldBy = (id: NodeId): readonly NodeId[] => {
+    const held: NodeId[] = [];
     const reached = new Set([id]);
     for (const at of reached) {
       if (settledClean(state(at))) continue;
-      if (!dead.has(at)) return false;
-      for (const dep of orderOnlyOf(byId.get(at) as Node)) reached.add(dep);
+      if (!dead.has(at)) held.push(at);
+      else for (const dep of orderOnlyOf(byId.get(at) as Node)) reached.add(dep);
     }
-    return true;
+    return held;
   };
+  const orderOk = (id: NodeId): boolean => heldBy(id).length === 0;
   const edgeOk = (node: Node, dep: NodeId): boolean =>
     orderOnlyOf(node).includes(dep)
       ? orderOk(dep)
@@ -89,11 +92,30 @@ export function releaseLaw(
   return {
     depsOk: (node) => afterDeps(node).every((dep) => edgeOk(node, dep)),
     holdsBack: (node) => afterDeps(node).filter((dep) => node.type === "join" ? !settled(state(dep)) : !edgeOk(node, dep)),
-    noneToCome: (node) => afterDeps(node).every((dep) => settled(state(dep)) || orderOk(dep)),
+    toCome: (node) => [...new Set(afterDeps(node).flatMap((dep) => settled(state(dep)) ? [] : heldBy(dep)))],
     depsRes: (node) => afterDeps(node).every(
       (dep) => settled(state(dep)) || (orderOnlyOf(node).includes(dep) && orderOk(dep)),
     ),
   };
+}
+
+/** Whether `on_fail` turns a failure of this node into a skip, which it does once nothing else can move. */
+export function isCaught(node: Node | undefined, nodes: readonly Node[]): boolean {
+  if (node?.type !== "agent" || node.on_fail === undefined || node.on_fail === "abort") return false;
+  const { id, on_fail: named } = node;
+  return named === "skip" || (named !== id && nodes.some((each) => each.id === named && each.type === "agent") && !waitersOn([named], nodes).has(id));
+}
+
+/** What a consolidate step behind a fan-out that is over still waits for; it begins once that is nothing. A failure that
+ *  `on_fail` will catch is a skip that is still to come, whatever became of the steps before it. */
+export function stillToCome(node: Node, nodes: readonly Node[], states: ReadonlyMap<NodeId, ReadStatus>): readonly NodeId[] {
+  const then = new Map(states);
+  const open = nodes.map((each): Node => {
+    if (states.get(each.id) !== "failed" || !isCaught(each, nodes)) return each;
+    then.set(each.id, "pending");
+    return { ...each, after: [] };
+  });
+  return releaseLaw(open, then).toCome(node);
 }
 
 /** A node whose `after` deps are ALL skipped is itself skipped — terminal, not a failure — except

@@ -664,6 +664,28 @@ test("a consolidate step that starts over begins once `on_fail` has caught a fai
   assert.deepEqual([skipped.state("fold"), skipped.view.state === "over" && skipped.view.verdict], ["skipped", "done"]);
 });
 
+test("a consolidate step that starts over waits for what a caught failure lets run, also when a step that failed for good is before that one", () => {
+  const lost = (id: string, more: JsonObject = {}): JsonObject => agent(id, { after: ["src"], consolidate: { from: "src", batch: 1 }, ...more });
+  const src = (id: string): JsonObject => ({ id, type: "agent", goal: "do {item}", retry: { bounded: 0, transient: 0 }, fanout: { goal: "do {item}", items: ["p"] } });
+  for (const [what, between, starts] of [
+    ["one failure", [lost("mid", { on_fail: "skip" }), agent("late", { after: ["mid", "x"] })], ["late#0@1"]],
+    ["two, one behind the other", [lost("first", { on_fail: "skip" }), src("more"), lost("mid", { after: ["more", "first"], consolidate: { from: "more", batch: 1 }, on_fail: "skip" }), agent("late", { after: ["mid", "x"] })], ["late#0@1"]],
+    ["a step that is named", [lost("mid", { on_fail: "fixer" }), agent("fixer", { after: ["mid"] }), agent("late", { after: ["fixer", "x"] })], ["fixer#0@1", "late#0@1"]],
+  ] as const) {
+    const world = new World({ name: "fold", nodes: [
+      src("src"), ...between, agent("x"), { ...src("f"), fanout: { goal: "do {item}", items: ["p", "q"], quorum_mode: "all" } },
+      agent("c", { after: ["f", "late"], consolidate: { from: "f", batch: 2 } }), agent("report", { after: ["c"] }),
+    ], result: "report" });
+    const goesOn = (): void => { for (let key = world.atWork[0]; key !== undefined; key = world.atWork[0]) world.end(key, key.startsWith("src#") || key.startsWith("more#") ? "dies" : { ok: key }); };
+    goesOn();
+    assert.deepEqual([world.state("src"), world.state("mid"), world.state("late"), world.state("c")], ["failed", "skipped", "done", "done"], what);
+    const sent = world.sent.length;
+    world.amend((graph) => { goalOf(graph, what.startsWith("two") ? "first" : "mid", "another"); }, ["first", "mid", "fixer", "late", "c", "report"]);
+    goesOn();
+    assert.deepEqual(world.sent.slice(sent).map(({ key }) => key), [...starts, "c#1@1", "report#0@1"], what);
+  }
+});
+
 /** What a fan-out promises, and what becomes of that once it is over. Some of its items have no answer: the quorum or the budget was there first. */
 const ENDED: readonly { readonly what: string; readonly fan: JsonObject; readonly budget?: number; readonly since: (world: World) => void }[] = [
   { what: "a file it left that a later step has moved", fan: { effects: [{ file: "out/parts.md" }] }, since: ({ files }) => { delete files["out/parts.md"]; } },

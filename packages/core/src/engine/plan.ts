@@ -12,9 +12,11 @@ import { receipted, unreceiptedNodes, type Proof } from "./declared-effects.ts";
 import { proofHolds, publisherRefusal } from "./publish.ts";
 import {
   blockingDeclaredStatus,
+  isCaught,
   pruneStates,
   releaseLaw,
   releasedPartials,
+  stillToCome,
   unmetPartial,
   unmetRequires,
   waitsOn,
@@ -331,7 +333,7 @@ export function plan(
       if (node.type !== "join" || states.get(node.id) !== "pending") continue;
       // A parent that `on_fail` will catch has not failed for good: the join reads it as skipped, once it is. An aborted
       // run catches nothing.
-      if (aborted === undefined && node.wait !== "any" && (node.after ?? []).some((dep) => states.get(dep) === "failed" && isCaught(byId.get(dep)))) continue;
+      if (aborted === undefined && node.wait !== "any" && (node.after ?? []).some((dep) => states.get(dep) === "failed" && isCaught(byId.get(dep), nodes))) continue;
       const decided = joinRecord(node, outputs, fans, states, efpOf(node.id), ids);
       if (decided === undefined) continue;
       commit(node, decided);
@@ -349,7 +351,7 @@ export function plan(
       if (capped() && (cell?.planned.length ?? 0) === 0) continue;
       const sourceState = states.get(source);
       // One that was skipped leaves nothing to fold either; the step is skipped too when all before it are.
-      if (sourceState === "failed" || (sourceState === "skipped" && noneToCome(node))) {
+      if (sourceState === "failed" || (sourceState === "skipped" && stillToCome(node, nodes, states).length === 0)) {
         commit(node, preconditionRecord(node, [`fan-out ${source} ${sourceState}`], "consolidate source failed: "));
         return true;
       }
@@ -405,23 +407,9 @@ export function plan(
     for (const node of aborted === undefined ? nodes : []) {
       if (node.type !== "agent" || node.consolidate === undefined || states.get(node.id) !== "pending") continue;
       const fan = byId.get(node.consolidate.from);
-      if (fan?.type === "agent" && served(states.get(fan.id)) && ctx.cells?.has(fan.id) !== true && noneToCome(node)) spawns.push({ kind: "openCell", fan });
+      if (fan?.type === "agent" && served(states.get(fan.id)) && ctx.cells?.has(fan.id) !== true && stillToCome(node, nodes, states).length === 0) spawns.push({ kind: "openCell", fan });
     }
     return spawns;
-  }
-
-  /** Whether `on_fail` turns a failure of this node into a skip, which it does once nothing else can move. */
-  function isCaught(node: Node | undefined): boolean {
-    if (node?.type !== "agent" || node.on_fail === undefined || node.on_fail === "abort") return false;
-    if (node.on_fail === "skip") return true;
-    return node.on_fail !== node.id && byId.get(node.on_fail)?.type === "agent" && !ancestorClosure(node).has(node.on_fail);
-  }
-
-  /** Whether no step before a consolidate step is still to come. A failure that `on_fail` will catch is, until it is a skip. */
-  function noneToCome(node: Node): boolean {
-    const then = new Map(states);
-    for (const each of nodes) if (states.get(each.id) === "failed" && isCaught(each)) then.set(each.id, "pending");
-    return releaseLaw(nodes, then).noneToCome(node);
   }
 
   function onFailCatch(): boolean {
@@ -438,7 +426,7 @@ export function plan(
         setAbortFlag(node);
         return true;
       }
-      if (!isCaught(node)) continue;
+      if (!isCaught(node, nodes)) continue;
       // A fan-out's rows belong to the fan-out, not to the death: the step behind still reads what its workers answered.
       // A consolidate step's tally is the same: the catch keeps it beside the error it names.
       const died = dying?.output;
@@ -466,20 +454,6 @@ export function plan(
       caught = true;
     }
     return caught;
-  }
-
-  function ancestorClosure(node: Node): ReadonlySet<NodeId> {
-    const seen = new Set<NodeId>();
-    const stack = [...(node.after ?? [])];
-    for (;;) {
-      const id = stack.pop();
-      if (id === undefined) break;
-      if (seen.has(id)) continue;
-      seen.add(id);
-      const parent = byId.get(id);
-      if (parent !== undefined) stack.push(...(parent.after ?? []));
-    }
-    return seen;
   }
 
   /** Nothing when the run has no `on_exit` step, or has started it before. */
