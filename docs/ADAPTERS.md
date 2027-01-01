@@ -83,7 +83,7 @@ So a 429 that says "Rate limit reached" passes and is asked again, and one that 
 |---|---|---|
 | an answer that is not valid | only what was wrong with it, once | the same session |
 | a retry of a round that had done nothing, when the prompt before it carried no note | the whole task, `rules` too | the last session you reported, or a new one |
-| any retry of a round that had replied, and any retry after a note that no round has answered yet | a note naming the kind of the end and its code, the time it has when the prompt goes out (none while a quorum window of its step is open), and that it is to go on; in a new session its folder and how many files are there; the whole task always follows the note | the last session you reported, or a new one |
+| any retry of a round that had replied, and any retry after a note that no round has answered yet | a note naming the kind of the end and its code, the time it has when the prompt goes out (none while a quorum window of its step is open), and that it is to go on; in a new session its folder and how many files are there; the whole task, `rules` too, always follows the note | the last session you reported, or a new one |
 | the driver of the run died | nothing: the program works on, and the next driver finds it | the same process |
 | the owner says `weef retry` | the whole task | a new session |
 
