@@ -5,7 +5,7 @@ import { ACTIONS, WORDS } from "./request.ts";
 export const OPTIONS = {
   from: { type: "string" }, on: { type: "string" }, model: { type: "string" }, name: { type: "string" },
   values: { type: "string" }, "lane-key": { type: "string" }, team: { type: "string" }, concurrency: { type: "string" }, limit: { type: "string" },
-  "dry-run": { type: "boolean" }, approve: { type: "string" }, owner: { type: "string" }, items: { type: "string" },
+  "dry-run": { type: "boolean" }, approve: { type: "string" }, "approve-env": { type: "string" }, owner: { type: "string" }, items: { type: "string" },
   "values-template": { type: "string" }, "lane-key-template": { type: "string" }, detail: { type: "boolean" }, timeout: { type: "string" },
   graph: { type: "string" }, patch: { type: "string" }, accept: { type: "string" }, whole: { type: "boolean" }, revision: { type: "string" },
   run: { type: "string" }, description: { type: "string" }, tags: { type: "string" }, params: { type: "string" },
@@ -32,10 +32,10 @@ type Verb = VerbShape & { readonly name: string };
 export const VERBS = {
   run: { called: "run <graph.json>", what: "starts a run in the background and prints its id",
     words: ["graph"], instead: { from: "graph" },
-    takes: ["from", "on", "model", "name", "values", "lane-key", "team", "concurrency", "dry-run", "approve", "owner"] },
+    takes: ["from", "on", "model", "name", "values", "lane-key", "team", "concurrency", "dry-run", "approve", "approve-env", "owner"] },
   dispatch: { called: "dispatch <graph.json>", what: "starts a run for each of --items",
     words: ["graph"], instead: { from: "graph" },
-    takes: ["from", "on", "model", "name", "team", "concurrency", "items", "values-template", "lane-key-template", "approve", "owner"] },
+    takes: ["from", "on", "model", "name", "team", "concurrency", "items", "values-template", "lane-key-template", "approve", "approve-env", "owner"] },
   validate: { called: "validate <graph.json>", what: "says what is wrong with a graph",
     words: ["graph"], instead: { from: "graph" },
     takes: ["from", "on", "model", "values", "concurrency", "dry-run", "owner"] },
@@ -50,7 +50,7 @@ export const VERBS = {
     takes: ["revision", "lane-key", "owner"] },
   amend: { called: "amend <run>", what: "goes on with another plan, a graph or a patch of the run's own",
     words: ["run"], instead: { "lane-key": "run" },
-    takes: ["graph", "patch", "accept", "revision", "lane-key", "name", "concurrency", "dry-run", "approve", "owner"] },
+    takes: ["graph", "patch", "accept", "revision", "lane-key", "name", "concurrency", "dry-run", "approve", "approve-env", "owner"] },
   diff: { called: "diff <run>", what: "says what another plan would do to a run",
     words: ["run"], instead: { "lane-key": "run" },
     takes: ["graph", "patch", "lane-key", "name", "concurrency", "dry-run", "owner"] },
@@ -80,7 +80,7 @@ export const VERBS = {
   mcp: { called: "mcp", what: "serves the tool `weef` on stdio", words: [],
     takes: [] },
   ask: { called: "ask", what: "does the one request on stdin, as JSON and in the words of that tool", words: [],
-    takes: ["approve", "owner"] },
+    takes: ["approve", "approve-env", "owner"] },
   drive: { called: "drive --run <run>", what: "drives one run for the background; no verb for people", hidden: true, words: [],
     takes: ["run"] },
 } as const satisfies Record<(typeof ACTIONS)[number] | "inbox" | "tick" | "mcp" | "ask" | "drive", VerbShape>;
@@ -120,6 +120,7 @@ const peopleVerbs = (): readonly Verb[] => everyVerb().filter((verb) => verb.hid
 
 const fieldOf = (flag: Opt): keyof typeof WORDS => {
   if (flag === "dry-run") return "dry_run";
+  if (flag === "approve-env") return "approve_env";
   if (flag === "lane-key") return "lane_key";
   if (flag === "timeout") return "timeout_s";
   if (flag === "values-template") return "values_template";
@@ -134,7 +135,7 @@ const described = (verb: Verb, flag: Opt): string => {
 };
 
 const optionWord = (flag: Opt): string =>
-  `--${flag}${OPTIONS[flag].type === "string" ? (flag === "approve" ? " <ids>" : " <text>") : ""}`;
+  `--${flag}${OPTIONS[flag].type === "string" ? (flag === "approve" ? " <ids>" : flag === "approve-env" ? " <names>" : " <text>") : ""}`;
 
 /** The words of one verb: how it is called, what it is for, and its options with what each is for. */
 export const helpOf = (verb: Verb): string => [
