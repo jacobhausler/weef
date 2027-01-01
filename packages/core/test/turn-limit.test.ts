@@ -100,7 +100,7 @@ test("a turn limit with no assistant turn never gets a note: with no tool progre
   const { run: start, at, keep } = opened({ nodes: [{ id: "a", type: "agent", goal: GOAL, max_turns: 2 }] });
   const first = ask(start);
   // A harness that keeps no session until the first reply: the capped process printed nothing usable.
-  const died: Round = { state: "ended", endedAtMs: 1000, turns: [userTurn(first.text)], death: { kind: "turn-limit", turns: 2 } };
+  const died: Round = { state: "ended", turns: [userTurn(first.text)], endedAtMs: 1000, death: { kind: "turn-limit", turns: 2 } };
   const afterDeath = next(start, { rounds: { [first.id]: died } }, at(1000));
   const { result, prompts } = want(afterDeath);
   assert.equal(result?.verdict, "failed");

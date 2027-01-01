@@ -11,7 +11,7 @@ import { hostEnv, next, open, want, type Host, type Prompt, type Round, type Run
 import { rng, type Rng } from "./support/gen.ts";
 
 const GOAL = "Write 1 2 3 to out.txt, calling a tool for each number.";
-const WALLS = [2, 5, 7, 30, 120] as const;
+const WALLS = [2, 2.5, 5, 7, 30, 120] as const;
 const CAUSES = ["wall", "turns", "cap", "tool-limit", "transport", "throttle", "malformed", "interrupted", "interrupted-idle", "placeholder"] as const;
 type Cause = (typeof CAUSES)[number];
 

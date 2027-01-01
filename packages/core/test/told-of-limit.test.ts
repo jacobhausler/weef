@@ -292,6 +292,27 @@ test("a note says no time while a quorum window of its step is open", () => {
   assert.ok(prompt.text.endsWith(`\n\n${b.text}`), prompt.text);
 });
 
+test("a note of another step says its time while a quorum window is open", () => {
+  const { run: start, at } = opened({
+    nodes: [
+      { id: "fan", type: "agent", goal: "do {item}", timeout: 60, fanout: { items: ["a", "b"], quorum: 1, quorum_drain_s: 15 } },
+      { id: "side", type: "agent", goal: GOAL, timeout: 60 },
+    ],
+  });
+  const asked = want(start).prompts;
+  const [a, b, side] = ["fan#0", "fan#1", "side#0"].map((key) => asked.find((one) => one.id.startsWith(key)) ?? assert.fail(`no prompt for ${key}`)) as [Prompt, Prompt, Prompt];
+  const answered: Turn = { role: "assistant", parts: [{ kind: "text", text: "```json\n{\"n\": 1}\n```" }], answered: true, inputTokens: 10 };
+  const aDone: Round = { state: "ended", endedAtMs: 1000, turns: [userTurn(a.text), answered] };
+  const bRunning: Round = { state: "running", turns: [userTurn(b.text), openCall] };
+  const sideRunning: Round = { state: "running", turns: [userTurn(side.text), openCall] };
+  const window = next(start, { rounds: { [a.id]: aDone, [b.id]: bRunning, [side.id]: sideRunning } }, at(1000));
+  assert.ok(window.wave.drain["fan" as never] !== undefined, "the window is open");
+  const sideDied: Round = { state: "ended", endedAtMs: 2000, turns: [userTurn(side.text), callTurn], death: { kind: "interrupted", detail: "killed" } };
+  const after = next(window, { rounds: { [a.id]: aDone, [b.id]: bRunning, [side.id]: sideDied } }, at(2000));
+  const prompt = want(after).prompts.find((one) => one.id.startsWith("side#0") && one.id !== side.id) ?? assert.fail("side is not asked again");
+  assert.ok(prompt.text.startsWith("The last round ended early: interrupted. You have 58s left. Do not start over"), prompt.text);
+});
+
 test("the note says no time when the window opens in the wake that hears the answer", () => {
   const { run: start, at } = opened({
     nodes: [{ id: "fan", type: "agent", goal: "do {item}", timeout: 60, fanout: { items: ["a", "b"], quorum: 1, quorum_drain_s: 8 } }],
