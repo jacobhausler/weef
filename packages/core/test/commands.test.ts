@@ -582,7 +582,8 @@ test("a consolidate step that starts over waits for a step before it that runs a
   const runs = new World(graph);
   runs.end("a#0").end("ctx#0", { rules: "count once" }).end("fan#0").end("fan#1").end("fold#1");
   runs.amend((edited) => { goalOf(edited, "ctx", "another"); }, ["fold"]);
-  assert.deepEqual(runs.atWork, ["ctx#0@1"]);
+  const fold = runs.view.steps.find(({ id }) => id === "fold");
+  assert.deepEqual([runs.atWork, fold?.state === "pending" && fold.waitsFor], [["ctx#0@1"], ["ctx"]]);
   runs.end("ctx#0@1", { rules: "count twice" });
   assert.deepEqual(runs.atWork, ["fold#1@1"]);
   assert.match(runs.sent.at(-1)?.text ?? "", /count twice/u, "the batch was asked without what the edited step says");

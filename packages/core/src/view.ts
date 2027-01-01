@@ -5,7 +5,7 @@ import { checkDeadlineMs, gateWakesItself } from "./engine/gate-step.ts";
 import { meters } from "./engine/plan.ts";
 import { orderOnlyOf, releasedPartials, releaseLaw } from "./engine/release.ts";
 import { decodeWave, spawnKeyOf, type RunResult } from "./engine/run-state.ts";
-import { budgetCapped, closerText, recordClass, recordWireDoc, type ErrorClass, type NodeRecord, type NodeStatus } from "./engine/state.ts";
+import { budgetCapped, closerText, recordClass, recordWireDoc, settled, type ErrorClass, type NodeRecord, type NodeStatus } from "./engine/state.ts";
 import { secondsToMs } from "./engine/time.ts";
 import { closerOf, statesOf } from "./engine/trace.ts";
 import { toGraph } from "./grammar/parse.ts";
@@ -169,8 +169,10 @@ export function view(run: Run): View {
       return going.state === "pending" ? { ...step, waitsFor: [], ...going } : { ...step, ...going };
     }
     if (startedAtMs !== undefined) return { ...step, state: "running", startedAtMs, dueAtMs: drain.get(id)?.deadlineMs };
-    // A consolidate step starts as the items of its fan-out finish, whatever else its `after` names.
-    const waitsFor = source === undefined ? holdsBack(node) : records.has(source) ? [] : [source];
+    // A consolidate step starts as the items of its fan-out finish, whatever else its `after` names. One that starts over behind a
+    // fan-out that is over waits for the others too, whatever they come to.
+    const waitsFor = source === undefined ? holdsBack(node)
+      : !records.has(source) ? [source] : cells.has(source) ? [] : after.filter((dep) => !settled(states.get(dep)));
     const answer = run.answers?.[id];
     return { ...step, state: "pending", waitsFor, ...(answer === undefined ? {} : { answer }) };
   };
