@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
@@ -258,6 +258,30 @@ test("an amendment takes a stopped run up beside a dirty repository of a step th
   assert.equal((await at.ok("status", run)).status, "held");
   await at.ok("stop", run);
   await at.weef("wait", run);
+});
+
+test("a retry wants the repository of a consolidate step clean when it asks that step for what it lost, and only then", async () => {
+  const no = { says: { node_outcome: "failure" } };
+  for (const blocks of [true, false]) {
+    const at = box({ "fold#2": no, "side#0": no, "*": { says: { ok: true } } }, { harnesses: { talker: { module: join(import.meta.dirname, "support/talker-adapter.ts") } } });
+    const repo = join(at.home, "repo");
+    mkdirSync(repo, { recursive: true });
+    const run = await at.start([
+      agent("fan", { fanout: { goal: "do {item}", items: ["p", "q"], quorum_mode: "all" } }),
+      agent("fold", { after: ["fan"], repo, consolidate: { from: "fan", batch: 1 } }),
+      agent("next", { after: ["fold"], after_partial: !blocks }), agent("side"),
+    ]);
+    const { status, steps } = (await at.weef("wait", run)).out;
+    assert.deepEqual([status, steps.fold.state, steps.next.state], ["failed", "partial", blocks ? "failed" : "done"]);
+    writeFileSync(join(repo, "dirty"), "");
+    const { code, out } = await at.weef("retry", run);
+    if (blocks) {
+      assert.deepEqual([code, out.refused.errorType, out.refused.errors], [2, "harness_cannot", [{ node: "fold", msg: `${repo} is not clean` }]]);
+      rmSync(join(repo, "dirty"));
+      assert.deepEqual([...(await at.ok("retry", run)).again].sort(), ["fold", "next", "side"]);
+    } else assert.deepEqual([code, out], [0, { again: ["side"], revision: 1 }]);
+    assert.equal((await at.ok("wait", run)).status, "done");
+  }
 });
 
 test("an edited step behind a failure is named as one without a result, and nothing says that it runs", async () => {

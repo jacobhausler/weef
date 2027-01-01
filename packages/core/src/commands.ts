@@ -123,6 +123,9 @@ function endedSteps(graph: Parameters<typeof toGraph>[0], keys: RunWave["live"])
   });
 }
 
+/** The steps that a retry of a run that is over would start again, for whoever is about to tell it. */
+export const wouldRetry = (run: Run): readonly NodeId[] => retried(run.wave, toGraph(run.launch.graph), false).again;
+
 type Told = { readonly run: Run; readonly receipt: Receipt };
 
 function obey(run: Run, command: Command, seen: Seen, nowMs: number): Told {
