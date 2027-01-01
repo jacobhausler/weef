@@ -48,7 +48,7 @@ export default {
       if (!existsSync(file)) return [];
       const rows = readFileSync(file, "utf8").trim().split("\n").filter((line) => line !== "").map((line) => JSON.parse(line) as { session: string; role: string; text: string })
         .filter((row) => row.session === to.id);
-      return rows.flatMap((row, at) => row.role === "user" && rows.slice(at + 1).some((later) => later.role === "assistant") ? [row.text] : []);
+      return rows.flatMap((row, at) => row.role === "user" ? [{ text: row.text, replied: rows.slice(at + 1).some((later) => later.role === "assistant") }] : []);
     },
   },
 } satisfies Adapter;

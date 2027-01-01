@@ -73,8 +73,7 @@ export type Store = {
   readonly textsFor: (step: string, prompt: { readonly id: string; readonly key: string }, all: boolean) => readonly { readonly nth: number; readonly body: string }[];
   /** Whether the conversation of a key has had a text. */
   readonly isHad: (text: number, key: string) => boolean;
-  /** The keys whose conversation the store says has had this text, and what each `had` row says of the hand-over: `MARKED` for a
-   *  text handed to a session with its mark, the id of the prompt that carried it, or what a build before the mark wrote. */
+  /** The keys whose conversation has had this text, each with the id of the first prompt that it went out in, or `MARKED` or `LIVE`. */
   readonly hadRows: (text: number) => readonly { readonly key: string; readonly prompt: string }[];
   readonly markHad: (text: number, key: string) => void;
   /** Every text of a step, oldest first. */
@@ -85,9 +84,10 @@ export type Store = {
   readonly version: () => number;
 };
 
-/** What the `had` row of a text handed to a session while its agent was at work says: the text went out with its mark. A build
- *  before the mark wrote `live` there, and such a row says only that the text was handed over. */
+/** What the `had` row of a text has in place of the id of a prompt, when it was handed to a session while its agent was at work: it went
+ *  out with its mark, or a build before the mark handed it over. */
 export const MARKED = "marked";
+export const LIVE = "live";
 
 /** Raised by a change that an older build would misread. */
 const FORMAT = 2;

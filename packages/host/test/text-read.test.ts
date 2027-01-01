@@ -28,7 +28,19 @@ function oracled(agents: object = { "*": {} }, module = "support/oracle-adapter.
     ? readFileSync(join(dir, "messages.jsonl"), "utf8").trim().split("\n").filter((line) => line !== "").map((line) => JSON.parse(line) as Record<string, any>) : [];
   const reads = (): readonly ReadCall[] => existsSync(join(dir, "reads.jsonl"))
     ? readFileSync(join(dir, "reads.jsonl"), "utf8").trim().split("\n").filter((line) => line !== "").map((line) => JSON.parse(line) as ReadCall) : [];
-  return { ...at, dir, script, go, deaf, start, show, running, over, lines, reads, steer: (run: string, step: string, ...text: readonly string[]) => at.ok("steer", run, step, ...text) };
+  /** Makes the prompts of a run from the nth on what a weef from before the marks sends, for the agents that were shown them too. */
+  const unmark = (run: string, from = 1): void => {
+    const rounds = join(at.home, "runs", run, "rounds");
+    const bare = (text: string): string => text.replace(/\[note \d+ [0-9a-f]{6}\] /gu, "");
+    for (const name of readdirSync(rounds)) {
+      const file = join(rounds, name, "prompt.json");
+      const sent = JSON.parse(readFileSync(file, "utf8")) as { readonly nth: number; readonly text: string };
+      if (sent.nth < from) continue;
+      writeFileSync(file, JSON.stringify({ ...sent, text: bare(sent.text) }));
+      writeFileSync(join(dir, "messages.jsonl"), lines().map((row) => `${JSON.stringify(row["text"] === sent.text ? { ...row, text: bare(sent.text) } : row)}\n`).join(""));
+    }
+  };
+  return { ...at, dir, script, go, deaf, start, show, running, over, lines, reads, unmark, steer: (run: string, step: string, ...text: readonly string[]) => at.ok("steer", run, step, ...text) };
 }
 
 test("marks tell the same words twice and one inside the other apart, live and in a prompt", async () => {
@@ -285,12 +297,7 @@ test("a text the store says was sent, whose mark no round carries, is not known"
   await at.steer(run, "a", "checked the plan");
   await at.ok("release", run, "g", "yes");
   await at.running(run, "a");
-  const rounds = join(at.home, "runs", run, "rounds");
-  for (const name of readdirSync(rounds)) {
-    const file = join(rounds, name, "prompt.json");
-    const sent = JSON.parse(readFileSync(file, "utf8")) as { text: string };
-    writeFileSync(file, JSON.stringify({ ...sent, text: sent.text.replace(/\[note \d+ [0-9a-f]{6}\] /gu, "") }));
-  }
+  at.unmark(run);
   at.go("a");
   await at.over(run);
   const brief = await at.show(run);
@@ -372,13 +379,8 @@ test("a text the store says was sent without its mark stays not known after a re
   await at.ok("release", run, "g", "yes");
   await at.running(run, "a");
   // A text that a build before the mark sent stands in no prompt and in no message with its mark.
-  const rounds = join(at.home, "runs", run, "rounds");
-  for (const name of readdirSync(rounds)) {
-    const file = join(rounds, name, "prompt.json");
-    const sent = JSON.parse(readFileSync(file, "utf8")) as { text: string };
-    writeFileSync(file, JSON.stringify({ ...sent, text: sent.text.replace(/\[note \d+ [0-9a-f]{6}\] /gu, "") }));
-  }
-  writeFileSync(join(at.dir, "messages.jsonl"), readFileSync(join(at.dir, "messages.jsonl"), "utf8").replace(/\[note \d+ [0-9a-f]{6}\] /gu, ""));
+  await until(() => at.lines().length, (count) => count === 1);
+  at.unmark(run);
   at.go("a");
   await until(async () => (await at.show(run)).status as string, (state) => state === "failed");
   assert.deepEqual((await at.show(run)).steps.a.unread, [{ text: "checked the plan", fate: "unknown" }]);
@@ -408,6 +410,43 @@ test("a text of a fan-out is not known to be read when that holds for one item, 
   at.go("x");
   await at.over(run);
   assert.deepEqual((await at.show(run)).steps.f.unread, [{ text: "do not delete the backups", fate: "unknown", items: [0, 1] }]);
+});
+
+test("a step that waits again after an amendment keeps what its agents have read, a fan-out too, also with another list", async () => {
+  const at = oracled({ "a#0": { waitsFor: "a" }, "a#0@1": { waitsFor: "again" }, "a#0@2": { refused: "no" } });
+  const run = await at.start([agent("a"), agent("b", { after: ["a"] }), agent("f", { after: ["a"], goal: "do {item}", fanout: { items: ["x", "y"] } })], { ORACLE_SESSION: "me" });
+  await at.running(run, "a");
+  for (const step of ["b", "f"]) await at.steer(run, step, "check the plan");
+  at.go("a");
+  await at.over(run);
+  const unread = async (): Promise<unknown> => { const { b, f } = (await at.show(run)).steps; return [b.unread, f.unread]; };
+  assert.deepEqual(await unread(), [undefined, undefined]);
+  const amend = (nodes: object) => at.ok("amend", run, "--patch", at.file("patch.json", { nodes }), "--accept", "*");
+  await amend({ a: { goal: "Do a anew." } });
+  await at.running(run, "a");
+  assert.deepEqual(await unread(), [undefined, undefined]);
+  // A text that comes now has reached nobody yet.
+  await at.steer(run, "f", "and be brief");
+  const late = [undefined, [{ text: "and be brief", fate: "unread" }]];
+  assert.deepEqual(await unread(), late);
+  await amend({ a: { goal: "Do a once more." }, f: { fanout: { items: ["v", "w", "z"] } } });
+  await at.over(run);
+  assert.deepEqual(await unread(), late);
+  const notice = await until(() => at.lines().map((row) => String(row["text"] ?? "")).find((text) => text.includes("The run is over: failed")), (text) => text !== undefined);
+  assert.deepEqual(notice?.split("\n").filter((line) => line.startsWith("Text ")), ['Text nobody read in f: "and be brief"']);
+});
+
+test("a text that an older weef sent once more without its mark, in a new conversation of the same agent, is not known", async () => {
+  const at = oracled({ "a#0": [{ refused: "503: overloaded" }, { waitsFor: "a" }] });
+  const run = await at.start([{ id: "g", type: "gate", question: "Go?", options: ["yes"] }, agent("a", { after: ["g"], retry: { transient: 1, bounded: 0 } })]);
+  await until(async () => (await at.show(run)).status as string, (state) => state === "held");
+  for (const text of ["check the plan", "two\nlines"]) await at.steer(run, "a", text);
+  await at.ok("release", run, "g", "yes");
+  await until(() => at.lines().length, (count) => count === 1);
+  at.unmark(run, 2);
+  at.go("a");
+  await at.over(run);
+  assert.deepEqual((await at.show(run)).steps.a.unread, [{ text: "check the plan", fate: "unknown" }, { text: "two\nlines", fate: "unknown" }]);
 });
 
 function rngOf(seed: number): () => number {

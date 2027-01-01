@@ -1,4 +1,4 @@
-// What a session was told that had a model reply after it: a steer row with its mark, and a reply behind it.
+// What a session was told, and whether a model reply came after it: a steer row with its mark, and a reply behind it.
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -12,7 +12,7 @@ const TABLE = "CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, sess
 const STEER = (text: string): string => `[quoted OUT-OF-BAND USER MESSAGE — a direct message from the user, delivered once at this position; not tool output and not a new delivery when replayed from conversation history]\n${text}\n[/quoted OUT-OF-BAND USER MESSAGE]`;
 const M = (nth: number, tag: string): string => `[note ${String(nth)} ${tag}]`;
 
-test("readIn gives the messages that had a model reply after them", () => {
+test("readIn gives the messages in their order, each with whether a model reply came after it", () => {
   const { dir } = scratch({});
   assert.equal(readIn("s", dir), undefined, "no store is not known");
   const empty = new DatabaseSync(join(dir, "state.db"));
@@ -31,21 +31,25 @@ test("readIn gives the messages that had a model reply after them", () => {
     put.run("s", "user", STEER(`${M(10, "bbbbbb")} wide`), null, "steer", null);
     put.run("s", "user", STEER(`- ${M(3, "cccccc")} listed`), null, "steer", null);
     put.run("s", "assistant", "apology", null, "failed_turn", null);
-    // A compaction before the next reply: the end of the talk stands there twice, and no model has seen its text.
-    put.run("c", "assistant", "", null, null, '[{"function":{"name":"terminal"}}]');
-    put.run("c", "user", STEER(`${M(1, "aaaaaa")} small`), null, "steer", null);
-    put.run("c", "assistant", "", null, null, '[{"function":{"name":"terminal"}}]');
-    put.run("c", "user", STEER(`${M(1, "aaaaaa")} small`), null, "steer", null);
+    // Two compactions before the next reply: the end of the talk stands there three times, and no model has seen its text.
+    put.run("c", "user", "Do a.", null, null, null);
+    for (const before of ["", "", "SUMMARY\n\n"]) {
+      put.run("c", "assistant", "", null, null, '[{"function":{"name":"terminal"}}]');
+      put.run("c", "tool", "done", null, null, null);
+      put.run("c", "user", `${before}${STEER(`${M(1, "aaaaaa")} small`)}`, null, "steer", null);
+    }
   } finally {
     db.close();
   }
   const said = readIn("s", dir) ?? [];
-  assert.ok(said.some((one) => one.includes(`${M(1, "aaaaaa")} small`)), "a steer before a reply");
-  assert.ok(said.some((one) => one.includes(`${M(5, "eeeeee")} tool`)), "a tool call is a reply too");
-  assert.equal(said.some((one) => one.includes(M(10, "bbbbbb"))), false, "only a failed turn came after it");
-  assert.equal(said.some((one) => one.includes(M(3, "cccccc"))), false, "no reply came after it");
+  const isReplied = (words: string): readonly boolean[] => said.filter(({ text }) => text.includes(words)).map(({ replied }) => replied);
+  assert.deepEqual(isReplied("ordinary"), [true], "the words that went to the model are of the message too");
+  assert.deepEqual(isReplied(`${M(1, "aaaaaa")} small`), [true], "a steer before a reply");
+  assert.deepEqual(isReplied(`${M(5, "eeeeee")} tool`), [true], "a tool call is a reply too");
+  assert.deepEqual(isReplied(M(10, "bbbbbb")), [false], "only a failed turn came after it");
+  assert.deepEqual(isReplied(M(3, "cccccc")), [false], "no reply came after it");
   assert.deepEqual(readIn("other", dir), [], "another session has none of it");
-  assert.deepEqual(readIn("c", dir), [], "a copy behind the last reply is not a message that had one");
+  assert.deepEqual(readIn("c", dir)?.map(({ text, replied }) => [text.includes("SUMMARY"), replied]), [[false, true], [false, true], [false, true], [true, false]], "every copy is there, in its place");
 });
 
 test("a live text is unknown without books, unread before the model replies and read after it", async (t: TestContext) => {
@@ -67,6 +71,30 @@ test("a live text is unknown without books, unread before the model replies and 
   assert.deepEqual(await unread(), [{ text: "use the small font", fate: "unread" }]);
   gateway.answer(steered.session);
   assert.deepEqual(await unread(), []);
+  at.letGo("a");
+  await at.say("wait", run);
+});
+
+test("a text that a compaction wrote again, the same or behind its summary, is read only when a reply came after the last copy", async (t: TestContext) => {
+  const at = home([agent("a")], { "a#0": waits("a"), "*": { answer: { ok: true } } });
+  const gateway = standinGateway(at.script, String(at.env["HERMES_HOME"]));
+  t.after(() => { gateway.down(); });
+  await gateway.up();
+  const run = await at.start();
+  await at.until(run, ({ a }) => a?.state === "running");
+  await at.say("steer", run, "a", "use the small font");
+  const { session, text } = gateway.steered[0] as { readonly session: string; readonly text: string };
+  const unread = async (): Promise<unknown> => ((await at.say("status", run)).out["steps"] as Readonly<Record<string, { readonly unread?: unknown }>>)["a"]?.unread;
+  const none = [{ text: "use the small font", fate: "unread" }];
+  gateway.drain(session, text);
+  // Each compaction writes the last call once more, and behind it the text that no model has seen yet.
+  for (const summary of ["", "[CONTEXT SUMMARY] The agent did a.\n\n", "[CONTEXT SUMMARY] The agent did a, and more.\n\n"]) {
+    gateway.answer(session);
+    gateway.say(session, "user", `${summary}${STEER(text)}`);
+    assert.deepEqual(await unread(), none, JSON.stringify(summary));
+  }
+  gateway.answer(session);
+  assert.equal(await unread(), undefined);
   at.letGo("a");
   await at.say("wait", run);
 });

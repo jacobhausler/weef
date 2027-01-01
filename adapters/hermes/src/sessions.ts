@@ -61,17 +61,15 @@ export function billsOf(home: string, sessions: readonly string[]): ReadonlyMap<
   }
 }
 
-/** The messages that were said to this session and have a model reply after them, one per message, or nothing when the books
- *  cannot be read. A compaction writes messages again behind others that were there before them, so only the last copy of one says what came after it. */
-export function readIn(session: string, home: string): readonly string[] | undefined {
+/** The messages that were said to this session, in their order, each with whether a reply of the model came after it, or nothing when the
+ *  books cannot be read. */
+export function readIn(session: string, home: string): readonly { readonly text: string; readonly replied: boolean }[] | undefined {
   let db: DatabaseSync | undefined;
   try {
     db = opened(join(home, "state.db"));
-    if (db === undefined) return undefined;
-    const rows = db.prepare(`SELECT MAX(id), COALESCE(content, '') AS content, COALESCE(api_content, '') AS api FROM messages WHERE session_id = ? AND role = 'user'
-      GROUP BY content HAVING MAX(id) < (SELECT MAX(id) FROM messages WHERE session_id = ? AND role = 'assistant'
-        AND (COALESCE(display_kind, '') = '' OR COALESCE(tool_calls, '') <> ''))`).all(session, session);
-    return rows.map((row) => `${String(row["content"])}\n${String(row["api"])}`);
+    return db?.prepare(`SELECT COALESCE(content, '') || char(10) || COALESCE(api_content, '') AS text, id < (SELECT MAX(id) FROM messages WHERE session_id = ? AND role = 'assistant'
+      AND (COALESCE(display_kind, '') = '' OR COALESCE(tool_calls, '') <> '')) AS replied FROM messages WHERE session_id = ? AND role = 'user' ORDER BY id`).all(session, session)
+      .map(({ text, replied }) => ({ text: String(text), replied: replied === 1 }));
   } catch { return undefined; } finally { db?.close(); }
 }
 
