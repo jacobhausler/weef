@@ -171,7 +171,7 @@ export function materialize(input: unknown, args: LaunchArgs, env: ValidateEnv):
   }
 
   // Filling is behind us whether or not a binding came: a bead_close ref still standing was given no value.
-  const closes = nodesOf(concrete).flatMap((n) => beadCloseErrors(n, true));
+  const closes = nodesOf(concrete).flatMap((n) => beadCloseErrors(n, env.serves?.bead_close === true));
   if (closes.length > 0) return fail(graphInvalid(some(closes)));
 
   // After filling, so a profile a run context names is judged by what it came out as.

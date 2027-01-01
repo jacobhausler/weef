@@ -1,5 +1,5 @@
 // A graph with its values filled in by hand and the same graph with `{run.*}` and those values are accepted,
-// refused and launched alike when the references sit in `profile` and `bead_close`; and nothing main accepts is refused.
+// refused and launched alike when the references sit in `profile` and `bead_close`.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { corpusEnv } from "./recorded/corpus-env.ts";
@@ -179,6 +179,10 @@ test("a bead_close reference with no value is refused at launch, in store, id an
     const filled = open(graph, opening({ runContext: { t: "w-1" } }), host);
     assert.ok("run" in filled, "refused" in filled ? filled.refused.error : "");
   }
+  const unserved = { ...env, serves: { profile: [...PROFILES] } };
+  const refused = open({ name: "close", nodes: [{ id: "a", type: "agent", goal: "work", bead_close: { store: "s", id: "{run.t}" } }] }, { ...opening({}), env: unserved }, host);
+  assert.ok("refused" in refused && refused.refused.errorType === "host_bound_key",
+    "refused" in refused ? `${refused.refused.errorType}: ${refused.refused.error}` : "a host that does not serve bead_close took the step");
 });
 
 test("a bead_close reference in a step where takes away asks for no value and no syntax scan, and a kept one does", () => {
