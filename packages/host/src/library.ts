@@ -28,6 +28,8 @@ export type Source = {
   readonly notes: readonly string[];
   /** `Included.inner`. */
   readonly inner?: readonly Inner[];
+  /** `Included.saved`. */
+  readonly saved: readonly string[];
 };
 
 export function turnLimitWarning(graph: Json): string | undefined {
@@ -124,7 +126,7 @@ export const savedGraph = (said: string): Effect.Effect<Source, Refused> =>
     if ("broken" in entry) return yield* Result.fail(cannotUse(name, entry));
     const made = wholeChecked(entry.graph, name);
     if (Result.isFailure(made)) return yield* Result.fail(made.failure);
-    return { graph: made.success.graph, meta: entry.meta, from: name, includes: made.success.names, notes: made.success.notes, inner: made.success.inner };
+    return { graph: made.success.graph, meta: entry.meta, from: name, includes: made.success.names, notes: made.success.notes, inner: made.success.inner, saved: made.success.saved };
   })));
 
 /** The names of the graphs in the folder of the shelf or of the home, or why they cannot be read. */

@@ -42,7 +42,7 @@ type LaunchErrorType =
   | "host_bound_key"
   /** `rework` is grammar-legal and wf/1 is acyclic: the loop is not wired. */
   | "engine_loop_not_wired"
-  /** A `{run.KEY}` survived the render in a surface it never touches: fixed argv. */
+  /** A `{run.KEY}` is left in the argv of a check, which only a saved graph has filled. */
   | "unbound_run_ref"
   /** The `params` contract, with every violation in it. */
   | "params_contract"
@@ -76,12 +76,15 @@ type LaunchResult =
 const fail = (refusal: LaunchRefusal): LaunchResult => ({ ok: false, ...refusal });
 
 /** What a launch may say. `name` overrides the graph's own; the two widths are refused when the graph
- *  already declares them; `runContext` is a map of bindings or a seed note. */
+ *  already declares them; `runContext` is a map of bindings or a seed note. `everyText` fills a `{run.KEY}` also
+ *  where a launch leaves it as its author wrote it, in an echo's `output`, a gate's `options` and a check's
+ *  `until_argv`: `true` for a saved graph, or the ids of the saved steps of a graph that includes them. */
 export type LaunchArgs = {
   readonly name?: string;
   readonly concurrency?: number;
   readonly itemConcurrency?: number;
   readonly runContext?: JsonObject | string;
+  readonly everyText?: true | readonly string[];
 };
 
 /** The value a graph file holds, for `open` to judge, or why the file is not read: more bytes than a graph may have, which
@@ -106,6 +109,8 @@ export function materialize(input: unknown, args: LaunchArgs, env: ValidateEnv):
   const asRead: MutableJsonObject = structuredClone(submitted.document);
   let concrete: MutableJsonObject = structuredClone(submitted.baked);
   let { programs } = submitted;
+  // Warnings of the graph as it stands after the last change: a node a `where` drops warns of nothing.
+  let judgedWarnings: readonly (string | GraphWarning)[] = submitted.warnings;
 
   // The launch widths join the graph channel BEFORE the law runs, so the shape and cap law applies
   // unchanged. Co-declaring a key with the graph is refused, not silenced.
@@ -125,6 +130,7 @@ export function materialize(input: unknown, args: LaunchArgs, env: ValidateEnv):
     if (!merged.ok) return fail(graphInvalid(merged.errors));
     concrete = structuredClone(merged.baked);
     programs = merged.programs;
+    judgedWarnings = merged.warnings;
   }
 
   const named = args.name ?? concrete["name"] ?? "workflow";
@@ -156,18 +162,43 @@ export function materialize(input: unknown, args: LaunchArgs, env: ValidateEnv):
       };
     }
     programs = patched.programs;
+    judgedWarnings = patched.warnings;
     binding = { kind: "map", map: seam.binding };
     stamped = seam.binding;
-  } else if (concrete["run_context"] !== undefined) {
-    const filled = fillContract(obj(concrete["run_context"]) as MutableJsonObject, told);
-    if ("refusal" in filled) return fail(filled.refusal);
-    binding = filled.binding === undefined ? undefined : { kind: "map", map: filled.binding };
+  } else {
+    const contract = obj(concrete["run_context"]) as MutableJsonObject | undefined;
+    // Every text that is filled has a value, as the contract's own keys have, and one refusal names all that lack one.
+    if (args.everyText !== undefined && !(contract !== undefined && told?.kind === "seed")) {
+      const given = { ...obj(contract?.["defaults"]), ...(told?.kind === "map" ? told.map : {}) };
+      const wanted = new Set([...filledKeys(concrete, args.everyText), ...arr(contract?.["required"]).filter(isStr)]);
+      const missing = [...wanted].filter((key) => !Object.hasOwn(given, key)).sort();
+      if (missing.length > 0) {
+        return fail({
+          errorType: "missing_run_context_keys",
+          error: `run_context must bind non-empty string values for: ${missing.join(", ")}; refused before any write or spawn`,
+          errors: some(missing.map((key) => ({ node: null, field: key, msg: `{run.${key}} has no value` }))),
+        });
+      }
+    }
+    if (contract !== undefined) {
+      const filled = fillContract(contract, told);
+      if ("refusal" in filled) return fail(filled.refusal);
+      binding = filled.binding === undefined ? undefined : { kind: "map", map: filled.binding };
+    }
   }
 
+  if (args.everyText !== undefined) delete concrete["run_context"];
   if (binding !== undefined) {
-    const bound = bindRunContext(concrete, binding);
+    const bound = bindRunContext(concrete, binding, args.everyText);
     if ("refusal" in bound) return fail(bound.refusal);
     concrete = bound.graph;
+    if (args.everyText !== undefined) {
+      // The rules hold for what the texts say now.
+      const after = judge(concrete, env, { authored: false });
+      if (!after.ok) return fail(graphInvalid(after.errors));
+      judgedWarnings = after.warnings;
+      programs = after.programs;
+    }
   }
 
   // Filling is behind us whether or not a binding came: a bead_close ref still standing was given no value.
@@ -182,9 +213,11 @@ export function materialize(input: unknown, args: LaunchArgs, env: ValidateEnv):
     if (refusal !== null) return fail(refusal);
   }
 
+  const strings = submitted.warnings.filter((row): row is string => typeof row === "string");
+  const rows = judgedWarnings.filter((row): row is GraphWarning => typeof row !== "string");
   return {
     ok: true,
-    warnings: [...submitted.warnings, ...cutWidths(concrete, env.caps)],
+    warnings: [...strings, ...rows, ...cutWidths(concrete, env.caps)],
     graph: concrete,
     programs,
     bindings: stamped,
@@ -349,9 +382,16 @@ function fillContract(contract: MutableJsonObject, told: RunContextTold | undefi
 
 type Bound = { readonly graph: MutableJsonObject } | { readonly refusal: LaunchRefusal };
 
-/** A seed appends to every first-wave agent and may not leave a reference dangling; a map
- *  substitutes once over the render surface and never re-interpolates. */
-function bindRunContext(graph: MutableJsonObject, told: RunContextTold): Bound {
+const fillsAll = (node: JsonObject, every: LaunchArgs["everyText"]): boolean => every === true || (Array.isArray(every) && every.includes(String(node["id"])));
+
+/** The keys of the texts that a launch with `every` fills. */
+const filledKeys = (graph: JsonObject, every: LaunchArgs["everyText"]): Set<string> => new Set(nodesOf(graph).flatMap((node) =>
+  operativeEntries(node).filter(({ role }) => role === "render" || fillsAll(node, every)).flatMap(({ text }) => [...text.matchAll(RUN_REF)].map(([, key = ""]) => key))));
+
+/** A seed appends to every first-wave agent and may not leave a reference dangling; a map substitutes once over
+ *  the surface its launch fills and never re-interpolates. `every` names the nodes whose every operative text a
+ *  saved graph fills, besides the render surface every launch fills. */
+function bindRunContext(graph: MutableJsonObject, told: RunContextTold, every: true | readonly string[] | undefined): Bound {
   const nodes = nodesOf(graph);
   const bad = (msg: string): Bound => ({ refusal: single("run_context_binding", msg, "run_context") });
 
@@ -421,7 +461,7 @@ function bindRunContext(graph: MutableJsonObject, told: RunContextTold): Bound {
   };
 
   try {
-    const next = nodes.map((raw): JsonValue => renderOperative(raw, render));
+    const next = nodes.map((raw): JsonValue => renderOperative(raw, render, fillsAll(raw, every)));
     return { graph: { ...graph, nodes: next } };
   } catch (failure) {
     if (failure instanceof BindingError) return bad(failure.message);
@@ -440,8 +480,8 @@ function firstRef(node: MutableJsonObject, role: "render" | "argv"): readonly [s
   return null;
 }
 
-/** The render never touches command argv, so a `{run.KEY}` left in a fixed argv element reaches the
- *  machine as a literal token — refused naming the node and field. */
+/** A `{run.KEY}` that is still in an argv element, in a graph file or out of a value, would reach the machine as
+ *  a literal token — refused naming the node and field. */
 function unboundArgvRefs(graph: MutableJsonObject): LaunchRefusal | null {
   const why = "run_context renders goals, contexts, questions and profile only, never command argv; "
     + "write the value into the argv element literally (or hand it to the probe through a file); "

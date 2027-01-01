@@ -5,7 +5,7 @@ import { join } from "node:path";
 import test from "node:test";
 import * as Effect from "effect/Effect";
 import * as Result from "effect/Result";
-import { bound, keysOf, paramsOf, valuesIn } from "../src/values.ts";
+import { keysOf, paramsOf, valuesIn } from "../src/values.ts";
 import { cardOf, everySaved, inEntry, keep, nameOf, savedGraph, tagsOf, whole, type Entry, type Source } from "../src/library.ts";
 import { patched } from "../src/patch.ts";
 import { Refused } from "../src/refused.ts";
@@ -223,25 +223,6 @@ test("the keys of a graph are those its texts take, and a launch has to give the
 
   const typed: Json = { nodes: [agent("aa", { goal: "Report on {run.TOPIC}, {run.TONE}." })], params: { TOPIC: { kind: "pin", desc: "What on." }, TONE: { kind: "tune", default: "dry", desc: "How." } } };
   assert.deepEqual(paramsOf(typed, undefined), { TONE: { required: false, desc: "How.", default: "dry" }, TOPIC: { required: true, desc: "What on." } });
-
-  const missing = bound(graph, { A: "x" });
-  assert.ok(Result.isFailure(missing));
-  assert.equal(missing.failure.type, "missing_run_context_keys");
-  assert.deepEqual(missing.failure.more["errors"], [{ node: null, field: "B", msg: "{run.B} has no value" }, { node: null, field: "C", msg: "{run.C} has no value" }]);
-
-  const filled = bound(graph, { A: "x", B: "bee", C: "sea" });
-  assert.ok(Result.isSuccess(filled));
-  const nodes = filled.success.graph["nodes"] as readonly Json[];
-  assert.deepEqual(nodes[0], { id: "wt", type: "gate", wait: { until_argv: ["/usr/bin/test", "x", "=", "x"] } });
-  assert.equal(nodes[1]?.["output"], "Report bee");
-  assert.deepEqual(nodes[2]?.["options"], ["yes, to bee"]);
-  // A text is a word to the first agents, and the contract of the graph is met as it stands.
-  const asText = bound(contract, "Please hurry.");
-  assert.ok(Result.isSuccess(asText));
-  assert.equal(asText.success.context, "Please hurry.");
-  const bare = bound(contract, { TOPIC: "rain" });
-  assert.ok(Result.isSuccess(bare));
-  assert.equal(bare.success.context && (bare.success.context as Json)["TONE"], "dry");
 });
 
 test("a patch changes fields of steps that are there, and removes those that are null", async () => {

@@ -1,0 +1,207 @@
+// A saved graph with its values and the same graph with the choice made and the values written in by hand are
+// accepted, refused, warned of and launched alike, once the choice was filled after `where` and `by`.
+// Seeded graphs from gen.ts, an oracle that writes the values in itself, and a missing value that names its key.
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { corpusEnv } from "./recorded/corpus-env.ts";
+import { open, want } from "../src/index.ts";
+import { gauntletCase, rng, type Rng } from "./support/gen.ts";
+import { NO_FILES } from "./support/simulate.ts";
+
+const CASES = 48;
+const SEED = 20261231;
+const KEYS = ["ALPHA", "beta_2", "C3", "topic", "item_7", "Word", "K1", "zz9", "N_4", "gamma", "x", "ID"] as const;
+const SUFFIXES = ["", " two words", "; semi", " 'one'", ' "two"'] as const;
+
+type JsonObject = { [key: string]: unknown };
+
+const ref = (key: string): string => `{run.${key}}`;
+const REF = /\{run\.([^{}]*)\}/gu;
+const isObj = (value: unknown): value is JsonObject => typeof value === "object" && value !== null && !Array.isArray(value);
+
+/** The oracle: replace every reference a launch fills with its value, leaving the rest as written. */
+function fill(text: string, values: Readonly<Record<string, string>>): string {
+  return text.replace(REF, (whole, key: string) => Object.hasOwn(values, key) ? values[key] as string : whole);
+}
+
+/** The places a saved graph fills: the render surface every launch fills, and the literal places only it fills. */
+function fillNode(node: JsonObject, values: Readonly<Record<string, string>>, saved: boolean): void {
+  for (const key of ["goal", "context", "question"]) {
+    if (typeof node[key] === "string") node[key] = fill(node[key] as string, values);
+  }
+  const fanout = node["fanout"];
+  if (isObj(fanout) && typeof fanout["goal"] === "string") fanout["goal"] = fill(fanout["goal"] as string, values);
+  if (!saved) return;
+  if (node["type"] === "echo" && typeof node["output"] === "string") node["output"] = fill(node["output"] as string, values);
+  if (Array.isArray(node["options"])) node["options"] = (node["options"] as unknown[]).map((one) => typeof one === "string" ? fill(one, values) : one);
+  const { wait, bead_close: close } = node;
+  if (isObj(wait) && Array.isArray(wait["until_argv"])) wait["until_argv"] = (wait["until_argv"] as string[]).map((one) => fill(one, values));
+  if (isObj(close)) node["bead_close"] = Object.fromEntries(Object.entries(close).map(([key, text]) => [key, fill(String(text), values)]));
+}
+
+function twinOf(graph: JsonObject, values: Readonly<Record<string, string>>, saved: boolean): JsonObject {
+  const { params: _choice, ...out } = structuredClone(graph);
+  out["nodes"] = (out["nodes"] as JsonObject[]).filter((node) => node["where"] === undefined).map(({ by, ...node }) => ({ ...node, ...(isObj(by) ? (by as { size: { s: JsonObject } }).size.s : {}) }));
+  for (const node of out["nodes"] as JsonObject[]) fillNode(node, values, saved);
+  return out as JsonObject;
+}
+
+type Filled = { readonly key: string; readonly field: string };
+
+/** Injects seeded references into the places a saved graph fills, and returns the values and the placements. */
+function makeCase(seed: number, at: number): { readonly graph: JsonObject; readonly values: Readonly<Record<string, string>>; readonly placed: readonly Filled[]; readonly missingKey: string } {
+  const graph = structuredClone(gauntletCase(seed, 5 + (seed % 4)).graph) as JsonObject;
+  const r: Rng = rng((seed ^ 0x5f37_59df) >>> 0);
+  let next = 0;
+  const take = (): string => {
+    const key = `${KEYS[next % KEYS.length] as string}${String(next)}`;
+    next += 1;
+    return key;
+  };
+  const values: Record<string, string> = {};
+  const placed: Filled[] = [];
+  const put = (key: string, value: string, field: string): string => {
+    values[key] = value;
+    placed.push({ key, field });
+    return ref(key);
+  };
+  const free = (role: string): string => `v${String(at)}-${role}${r.pick(SUFFIXES)}`;
+  for (const node of graph["nodes"] as JsonObject[]) {
+    const kind = node["type"];
+    if (typeof node["goal"] === "string") node["goal"] = `${node["goal"] as string} ${put(take(), free("goal"), "goal")}`;
+    if ((kind === "agent" || kind === "gate") && r.chance(0.4)) node["context"] = `ctx ${put(take(), free("ctx"), "context")}`;
+    if (typeof node["question"] === "string") node["question"] = `${node["question"] as string} ${put(take(), free("question"), "question")}?`;
+    const fanout = node["fanout"];
+    if (isObj(fanout) && typeof fanout["goal"] === "string") fanout["goal"] = `${fanout["goal"] as string} ${put(take(), free("fanout"), "fanout.goal")}`;
+    if (kind === "echo" && r.chance(0.7)) node["output"] = `said ${put(take(), free("echo"), "output")}`;
+    if (Array.isArray(node["options"]) && r.chance(0.7)) {
+      const options = node["options"] as unknown[];
+      node["options"] = [`pick ${put(take(), free("option"), "options[0]")}`, ...options.slice(1)];
+    }
+  }
+  // Only a saved graph has these filled.
+  const nodes = graph["nodes"] as JsonObject[];
+  if (at % 2 === 1) return { graph, values, placed, missingKey: r.pick(placed).key };
+  const spot = String(nodes[0]?.["id"]);
+  const wait = { every_s: 1, timeout_s: 9, until_argv: [put(take(), "test", "until_argv[0]"), "-f", put(take(), free("argv"), "until_argv[2]")] };
+  nodes.push({ id: "checks", type: "gate", after: [spot], wait });
+  nodes.push({ id: "closes", type: "agent", goal: "close", bead_close: { store: put(take(), "/tmp/store", "bead_close.store"), id: put(take(), at % 8 === 0 ? "no id" : "b-1", "bead_close.id"), actor: put(take(), free("actor"), "bead_close.actor") } });
+  return { graph, values, placed, missingKey: r.pick(placed).key };
+}
+
+/** The same case behind a choice: a step that `where` takes away, whose value nobody gives, and a text that `by` brings in. */
+function chosen(made: ReturnType<typeof makeCase>): ReturnType<typeof makeCase> {
+  const nodes = [...made.graph["nodes"] as JsonObject[],
+    { id: "gone", type: "gate", wait: { every_s: 1, timeout_s: 9, until_argv: ["/usr/bin/test", "{run.nobody}"] }, where: { param: "size", in: ["l"] } },
+    { id: "patched", type: "echo", output: "plain", by: { size: { s: { output: "colour {run.colour}" } } } }];
+  const values = { ...made.values, colour: "blue" };
+  const params = { size: { kind: "tune", domain: ["s", "l"], default: "s" }, nobody: { kind: "pin" }, ...Object.fromEntries(Object.keys(values).map((key) => [key, { kind: "pin" }])) };
+  return { ...made, graph: { ...made.graph, params, nodes }, values };
+}
+
+const env = { ...corpusEnv({ pathDirs: ["/usr/bin", "/bin"] }), serves: { bead_close: true } as const };
+const host = { nowMs: 0, draw: () => 0, files: NO_FILES };
+const model = { provider: "test", modelId: "test" };
+const opening = (args: Record<string, unknown>) => ({ env, model, runDir: "/tmp/weef-prop-run-values", args });
+
+function launched(graph: unknown, args: Record<string, unknown>): string {
+  const done = open(graph, opening(args), host);
+  if ("refused" in done) return `refused ${done.refused.errorType}: ${done.refused.error}`;
+  return JSON.stringify({ launch: done.run.launch, warnings: done.warnings, prompts: want(done.run).prompts.length });
+}
+
+test("a saved graph with its values and the same graph written out by hand are accepted, refused, warned of and launched alike", () => {
+  let accepted = 0;
+  for (let at = 0; at < CASES; at += 1) {
+    const seed = (SEED + at * 7919) >>> 0;
+    const plain = makeCase(seed, at);
+    const made = at % 2 === 1 ? chosen(plain) : plain;
+    const where = `case ${String(at)}`;
+
+    // A graph file fills only the render surface; its echo output and gate options stay as written.
+    if (at % 2 === 1) assert.equal(launched(plain.graph, { runContext: plain.values }), launched(twinOf(plain.graph, plain.values, false), {}),
+      `${where}: a graph file differs from its render-filled twin`);
+
+    // A saved graph fills its echo output and gate options besides, after the choice.
+    const fromSaved = launched(made.graph, { runContext: made.values, everyText: true });
+    assert.equal(fromSaved, launched(twinOf(made.graph, made.values, true), { everyText: true }),
+      `${where}: a saved graph differs from its hand-filled twin`);
+    if (!fromSaved.startsWith("refused")) accepted += 1;
+
+    // A value that is not supplied is refused by its key.
+    const short: Record<string, string> = { ...made.values };
+    delete short[made.missingKey];
+    const refused = open(made.graph, opening({ runContext: short, everyText: true }), host);
+    assert.ok("refused" in refused, `${where}: a saved graph with no value for ${made.missingKey} was taken`);
+    assert.ok(refused.refused.error.includes(made.missingKey), `${where}: the refusal does not name ${made.missingKey}: ${refused.refused.error}`);
+  }
+  assert.ok(accepted * 2 > CASES, `only ${String(accepted)} of ${String(CASES)} generated graphs were accepted, so the equality is mostly about refusals`);
+});
+
+test("a saved graph is filled after where and by chose the steps and their texts", () => {
+  const painted = {
+    name: "painted",
+    params: { size: { kind: "tune", domain: ["small", "big"], default: "small" }, colour: { kind: "tune", domain: ["red", "blue"] } },
+    nodes: [
+      { id: "says", type: "echo", output: "plain", by: { size: { small: { output: "colour {run.colour}" } } } },
+      { id: "one", type: "agent", goal: "read", where: { param: "colour", in: ["red"] } },
+    ],
+  };
+  const opened = open(painted, opening({ runContext: { colour: "blue" }, everyText: true }), host);
+  assert.ok("run" in opened, "refused" in opened ? opened.refused.error : "");
+  const nodes = opened.run.launch.graph["nodes"] as JsonObject[];
+  assert.deepEqual(nodes.map((node) => node["id"]), ["says"]);
+  assert.equal(nodes[0]?.["output"], "colour blue");
+});
+
+test("a check that where drops warns of nothing, and other warnings of what is left stay", () => {
+  const graph = {
+    name: "drop",
+    params: { size: { kind: "tune", domain: ["small", "big"], default: "small" }, prog: { kind: "tune", domain: ["/bin/true"], default: "/bin/true" } },
+    nodes: [
+      { id: "a", type: "agent", goal: "use {run.prog}", fanout: { goal: "do {item}", items: ["x", "y"], quorum: 1 } },
+      { id: "dropped", type: "gate", after: ["a"], wait: { every_s: 1, timeout_s: 10, until_argv: ["{run.prog}"] }, where: { param: "size", in: ["big"] } },
+    ],
+  };
+  const opened = open(graph, opening({}), host);
+  assert.ok("run" in opened, "refused" in opened ? opened.refused.error : "");
+  const words = opened.warnings.map((row) => typeof row === "string" ? row : `${row.node}: ${row.field}: ${row.msg}`);
+  assert.equal(words.some((line) => line.includes("dropped")), false, JSON.stringify(words));
+  assert.equal(words.some((line) => line.includes("fanout.quorum")), true, JSON.stringify(words));
+});
+
+test("a graph file keeps its echo output as written and refuses a check argv it does not fill", () => {
+  const echo = { name: "echo", nodes: [{ id: "e", type: "echo", output: "said {run.x}" }] };
+  const opened = open(echo, opening({ runContext: { x: "v" } }), host);
+  assert.ok("run" in opened, "refused" in opened ? opened.refused.error : "");
+  assert.equal((opened.run.launch.graph["nodes"] as JsonObject[])[0]?.["output"], "said {run.x}");
+  const saved = open(echo, opening({ runContext: { x: "v" }, everyText: true }), host);
+  assert.ok("run" in saved, "refused" in saved ? saved.refused.error : "");
+  assert.equal((saved.run.launch.graph["nodes"] as JsonObject[])[0]?.["output"], "said v");
+
+  const gate = { name: "argv", nodes: [{ id: "g", type: "gate", wait: { every_s: 1, timeout_s: 10, until_argv: ["/usr/bin/test", "-f", "{run.x}"] } }] };
+  const refused = open(gate, opening({ runContext: { x: "/tmp/x" } }), host);
+  assert.ok("refused" in refused, "a graph file filled a check's argv");
+  assert.equal(refused.refused.errorType, "unbound_run_ref");
+  assert.match(refused.refused.error, /write the value into the argv element literally \(or hand it to the probe through a file\)/u);
+  const filled = open(gate, opening({ runContext: { x: "/tmp/x" }, everyText: true }), host);
+  assert.ok("run" in filled, "refused" in filled ? filled.refused.error : "");
+  const wait = ((filled.run.launch.graph["nodes"] as JsonObject[])[0]?.["wait"] ?? {}) as JsonObject;
+  assert.deepEqual(wait["until_argv"], ["/usr/bin/test", "-f", "/tmp/x"]);
+});
+
+test("a graph that includes a saved graph fills the saved steps only, and leaves its own steps as written", () => {
+  const graph = {
+    name: "mixed",
+    params: { x: { kind: "pin" } },
+    nodes: [
+      { id: "own", type: "echo", output: "own {run.x}" },
+      { id: "sub__e", type: "echo", after: ["own"], output: "said {run.x}" },
+    ],
+  };
+  const opened = open(graph, opening({ runContext: { x: "v" }, everyText: ["sub__e"] }), host);
+  assert.ok("run" in opened, "refused" in opened ? opened.refused.error : "");
+  const nodes = opened.run.launch.graph["nodes"] as JsonObject[];
+  assert.equal(nodes.find((node) => node["id"] === "own")?.["output"], "own {run.x}");
+  assert.equal(nodes.find((node) => node["id"] === "sub__e")?.["output"], "said v");
+});

@@ -260,7 +260,7 @@ export type Opening = {
   readonly args?: LaunchArgs;
 };
 
-/** The document of a new run, with what the door warns of in the graph as it was submitted, or why it refuses the graph. */
+/** The document of a new run, with what the door warns of in the graph that runs, or why it refuses the graph. */
 export function open(graph: unknown, { env, runDir, model, restartLimit = DEFAULT_RESTART_LIMIT, args = {} }: Opening, host: Host): { readonly run: Run; readonly warnings: readonly (string | GraphWarning)[] } | { readonly refused: LaunchRefusal } {
   const door = materialize(graph, args, env);
   if (!door.ok) return { refused: door };

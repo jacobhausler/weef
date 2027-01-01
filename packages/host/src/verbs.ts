@@ -64,7 +64,7 @@ const performed = (request: Request, caller: Caller): Effect.Effect<Reply, Refus
   switch (request.action) {
     case "run": return run(request, caller);
     case "dispatch": return dispatched(request, caller);
-    case "validate": return Effect.map(checked(request), fine);
+    case "validate": return Effect.map(Effect.flatMap(sourceOf(request), (source) => checkOf(source, request)), fine);
     case "status": return Effect.flatMap(idOf(request), (id) => shown(id, request, caller));
     case "wait": return waited(request, caller);
     case "list": return Effect.map(newestRuns(request.limit ?? LISTED, lineOf), ({ rows, more }) => fine({ runs: rows, more }));
@@ -141,8 +141,7 @@ const run = (request: Request, caller: Caller): Effect.Effect<Reply, Refused> =>
 
 /** One that is not given stands for itself here; with several harnesses and none preferred, each judges the graph, one that takes
  * it is enough, and the first refusal stands when none takes it. */
-const checked = (request: Request) => Effect.gen(function* () {
-  const source = yield* sourceOf(request);
+const checkOf = (source: Source, request: Request) => Effect.gen(function* () {
   const params = isObject(source.graph) ? paramsOf(source.graph, source.meta["params"]) : {};
   const open = opensOf(params, isObject(source.graph) ? source.graph : {});
   const { values } = request;
@@ -238,7 +237,7 @@ const amended = (request: Request, { approve }: Caller): Effect.Effect<Reply, Re
   const { adapter } = yield* harnessOf(about.harness);
   const data = graph ?? (yield* Effect.fromResult(patched(document, patch)));
   const env = yield* envOf(adapter, data, about.home);
-  const next = yield* amending(about, document.launch.graph, data, env, {
+  const next = yield* amending(about, document.launch.graph, data, {
     ...(graph === undefined ? {} : { whole: true }),
     ...(request.name === undefined ? {} : { name: request.name }),
     ...(request.concurrency === undefined ? {} : { concurrency: request.concurrency }),
@@ -278,8 +277,8 @@ const saved = (request: Request): Effect.Effect<Reply, Refused> => Effect.gen(fu
   }
   const entry = inEntry(from === undefined ? given : graphOf(from.document));
   if ("broken" in entry) return yield* no(`that is no graph: ${entry.broken}`);
-  const { graph: all, names, notes, inner } = yield* whole(entry.graph, name);
-  const source: Source = { graph: all, meta: entry.meta, from: name, includes: names, notes, inner };
+  const { graph: all, names, notes, inner, saved } = yield* whole(entry.graph, name);
+  const source: Source = { graph: all, meta: entry.meta, from: name, includes: names, notes, inner, saved };
   const declared = paramsOf(all, params ?? entry.meta["params"]);
   const values = opensOf(declared, all);
   const here = yield* Effect.result(judged(source, { on, model, guesses: Object.keys(values).length === 0 ? undefined : values }));
@@ -330,14 +329,11 @@ const opensOf = (params: Readonly<Record<string, Param>>, graph: Json): Json => 
   return open as Json;
 };
 
-const verdictOf = (source: Source, request: Request): Effect.Effect<Verdict> => {
-  const open = opensOf(isObject(source.graph) ? paramsOf(source.graph, source.meta["params"]) : {}, isObject(source.graph) ? source.graph : {});
-  const values = Object.keys(open).length === 0 ? undefined : open;
-  return Effect.map(Effect.result(judged(source, { on: request.on, model: request.model, guesses: values })), (done): Verdict =>
+const verdictOf = (source: Source, request: Request): Effect.Effect<Verdict> =>
+  Effect.map(Effect.result(checkOf(source, request)), (done): Verdict =>
     Result.isSuccess(done)
       ? { ok: true, ...(done.success.warnings.length === 0 ? {} : { warnings: done.success.warnings }) }
       : { ok: false, ...done.failure.said });
-};
 type Verdict = { readonly ok: boolean } & Readonly<Record<string, unknown>>;
 
 const listed = (tags: readonly string[], check: boolean, request: Request): Effect.Effect<unknown, Refused> => Effect.gen(function* () {

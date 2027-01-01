@@ -8,7 +8,8 @@ import type { Dict } from "./wire.ts";
 
 // The `{run.KEY}` contract family: one enumeration of the texts a contract may bind into.
 
-/** What the launch door does with one operative text: `argv` is exec'd, so a reference left in it is refused. */
+/** What the launch door does with one operative text: `render` places are filled by every launch, `literal` and `argv`
+ *  places only by a launch that fills every text of a saved graph, and `argv` is exec'd, so a reference left in it is refused. */
 type OperativeRole = "render" | "argv" | "literal";
 
 /** One place on the operative surface: `field` is what a refusal names it as; `path` is the same place in segments. */
@@ -51,16 +52,18 @@ export function operativeEntries(
   return out;
 }
 
-/** Render every renderable operative text in the enumeration's order, copy-on-write. `renderText` is handed the text
- *  and whether the place is fan-out territory: under `fanout`, or the node's own `goal` when it carries one, which
- *  the runner re-interpolates per item exactly like `fanout.goal`. A throw propagates out of a partial copy. */
+/** Render every operative text a launch fills, in the enumeration's order, copy-on-write. Every launch fills the
+ *  `render` places; with `every` it also fills the `literal` and `argv` places, which only a saved graph has filled.
+ *  `renderText` is handed the text and whether the place is fan-out territory: under `fanout`, or the node's own
+ *  `goal` when it carries one, which the runner re-interpolates per item exactly like `fanout.goal`. A throw
+ *  propagates out of a partial copy. */
 export function renderOperative(
-  node: Dict, renderText: (text: string, fanout: boolean) => string,
+  node: Dict, renderText: (text: string, fanout: boolean) => string, every = false,
 ): Dict {
   const hasFanout = obj(node["fanout"]) !== undefined;
   let out: Dict = { ...node };
   for (const entry of operativeEntries(node)) {
-    if (entry.role !== "render") continue;
+    if (entry.role !== "render" && !every) continue;
     const fanout = entry.field.startsWith("fanout.") || (entry.field === "goal" && hasFanout);
     const written = writeAt(out, entry.path, renderText(entry.text, fanout));
     out = isJsonObject(written) ? written : out;

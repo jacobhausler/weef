@@ -1,0 +1,190 @@
+// A saved graph is filled once, by core, after `where` and `by` chose its steps and their texts: its echo output,
+// gate options and check argv are filled there; a graph file keeps them as written; and a check that `where` drops
+// warns of nothing. `validate --from` and `library --check` ask the same function and say the same.
+import assert from "node:assert/strict";
+import { join } from "node:path";
+import test from "node:test";
+import { box } from "./support/box.ts";
+
+const standin = join(import.meta.dirname, "support/standin-adapter.ts");
+const atWith = (harnesses: object = { standin: { module: standin } }) => box({ "*": { says: { ok: true } } }, { harnesses });
+
+const stepOf = (view: { readonly steps?: readonly { readonly id?: string }[] }, id: string): Record<string, unknown> | undefined =>
+  (view.steps ?? []).find((step) => step["id"] === id) as Record<string, unknown> | undefined;
+
+test("a saved graph is filled once, after where and by chose the steps and their texts", async () => {
+  const at = atWith();
+  const file = at.file("painted.json", {
+    name: "painted",
+    params: { size: { kind: "tune", domain: ["small", "big"], default: "small" }, colour: { kind: "tune", domain: ["red", "blue"] } },
+    nodes: [
+      { id: "says", type: "echo", output: "plain", by: { size: { small: { output: "colour {run.colour}" } } } },
+      { id: "one", type: "agent", goal: "read", where: { param: "colour", in: ["red"] } },
+    ],
+  });
+  await at.ok("save", "painted", file);
+  const run = await at.ok("run", "--from", "painted", "--values", '{"colour":"blue"}');
+  const { view } = await at.ok("wait", String(run.run), "--detail");
+  assert.equal(stepOf(view, "says")?.["output"], "colour blue");
+  assert.equal(stepOf(view, "one"), undefined, "a step the choice dropped is still in the run");
+});
+
+test("a saved graph and the same graph with its values written in by hand run alike", async () => {
+  const at = atWith();
+  const withRef = at.file("with-ref.json", { name: "with-ref", params: { x: { kind: "pin" } }, nodes: [{ id: "e", type: "echo", output: "said {run.x}" }] });
+  const byHand = at.file("by-hand.json", { name: "by-hand", nodes: [{ id: "e", type: "echo", output: "said v" }] });
+  await at.ok("save", "with-ref", withRef);
+  await at.ok("save", "by-hand", byHand);
+  const one = await at.ok("run", "--from", "with-ref", "--values", '{"x":"v"}');
+  const two = await at.ok("run", "--from", "by-hand");
+  const first = await at.ok("wait", String(one.run), "--detail");
+  const second = await at.ok("wait", String(two.run), "--detail");
+  assert.deepEqual(stepOf(first.view, "e")?.["output"], stepOf(second.view, "e")?.["output"]);
+  assert.equal(stepOf(first.view, "e")?.["output"], "said v");
+});
+
+test("a check that where drops warns of nothing", async () => {
+  const at = atWith();
+  const file = at.file("drop.json", {
+    name: "drop",
+    params: { size: { kind: "tune", domain: ["small", "big"], default: "small" }, prog: { kind: "tune", domain: ["/bin/true"], default: "/bin/true" } },
+    nodes: [
+      { id: "a", type: "agent", goal: "use {run.prog}" },
+      { id: "g", type: "gate", after: ["a"], wait: { every_s: 1, timeout_s: 10, until_argv: ["{run.prog}"] }, where: { param: "size", in: ["big"] } },
+    ],
+  });
+  const dry = await at.ok("run", file, "--dry-run");
+  assert.equal((dry.warnings ?? []).some((line: string) => /not executable/u.test(line)), false, JSON.stringify(dry.warnings));
+  const saved = await at.ok("save", "dropped", file);
+  assert.equal((saved.warnings ?? []).some((line: string) => /not executable/u.test(line)), false, JSON.stringify(saved.warnings));
+});
+
+test("validate --from and library --check ask the same function and agree with several harnesses", async () => {
+  const at = atWith({ a: { module: standin }, b: { module: standin } });
+  const file = at.file("g.json", { name: "g", nodes: [{ id: "e", type: "echo", output: "ok" }] });
+  await at.ok("save", "g", file);
+  const validated = await at.ok("validate", "--from", "g");
+  const checked = await at.ok("library", "g", "--check");
+  assert.equal(validated.ok, true);
+  assert.equal(checked.check.ok, true);
+  assert.deepEqual(checked.check.warnings, validated.warnings);
+  assert.match(JSON.stringify(validated.warnings), /no harness is preferred/u);
+  const { check } = await at.ok("library", "g", "--check", "--on", "a");
+  assert.deepEqual(check.warnings, (await at.ok("validate", "--from", "g", "--on", "a")).warnings);
+});
+
+test("a graph file that includes a saved graph fills the saved steps only, and its own check argv stays refused", async () => {
+  const at = atWith();
+  const sub = at.file("sub.json", { name: "sub", nodes: [{ id: "e", type: "echo", output: "said {run.x}" }, { id: "f", type: "echo", output: "again {run.x}" }] });
+  await at.ok("save", "sub", sub);
+  const both = at.file("both.json", {
+    name: "both",
+    params: { x: { kind: "pin" } },
+    include: [{ as: "sub", use: "sub" }],
+    nodes: [{ id: "own", type: "echo", output: "own {run.x}" }],
+  });
+  const run = await at.ok("run", both, "--values", '{"x":"v"}');
+  const { view } = await at.ok("wait", String(run.run), "--detail");
+  assert.equal(stepOf(view, "own")?.["output"], "own {run.x}");
+  assert.equal(stepOf(view, "sub__e")?.["output"], "said v");
+  assert.equal(stepOf(view, "sub__f")?.["output"], "again v");
+  // Nobody is asked for a value of a text that stays as it is.
+  const literal = at.file("literal.json", { name: "literal", include: [{ as: "sub", use: "sub", seeds: { x: "v" } }], nodes: [{ id: "own", type: "echo", output: "write {run.y} into a goal" }] });
+  await at.ok("run", literal, "--dry-run");
+
+  const mixed = at.file("mixed.json", {
+    name: "mixed",
+    params: { size: { kind: "tune", domain: ["s", "l"], default: "s" }, x: { kind: "pin" }, f: { kind: "pin" } },
+    include: [{ as: "sub", use: "sub" }],
+    nodes: [
+      { id: "own", type: "echo", output: "own {run.x}" },
+      { id: "g", type: "gate", by: { size: { s: { wait: { every_s: 1, timeout_s: 10, until_argv: ["/usr/bin/test", "-f", "{run.f}"] } } } } },
+    ],
+  });
+  const refused = await at.weef("run", mixed, "--values", '{"x":"v","f":"/tmp/x"}', "--dry-run");
+  assert.equal(refused.code, 2, JSON.stringify(refused.out));
+  assert.equal(refused.out.refused.errorType, "unbound_run_ref");
+  assert.match(refused.out.refused.error, /node 'g' wait\.until_argv/u);
+});
+
+test("a saved graph's check argv is filled once, and a graph file's stays refused with the way out", async () => {
+  const at = atWith();
+  const file = at.file("cs.json", {
+    name: "cs",
+    run_context: { required: ["x"] },
+    nodes: [{ id: "g", type: "gate", wait: { every_s: 1, timeout_s: 10, until_argv: ["/usr/bin/test", "-f", "{run.x}"] } }],
+  });
+  await at.ok("save", "cs", file);
+  const validated = await at.ok("validate", "--from", "cs");
+  const checked = await at.ok("library", "cs", "--check");
+  assert.equal(validated.ok, true);
+  assert.equal(checked.check.ok, true);
+
+  const dry = await at.ok("run", "--from", "cs", "--values", '{"x":"/tmp/x"}', "--dry-run");
+  const asks = String(dry.needs?.[0]?.asks ?? "");
+  assert.match(asks, /\/usr\/bin\/test -f \/tmp\/x/u);
+  assert.doesNotMatch(asks, /\{run\./u);
+  const leftover = await at.weef("run", "--from", "cs", "--values", '{"x":"{run.y}"}', "--dry-run");
+  assert.equal(leftover.code, 2, JSON.stringify(leftover.out));
+  assert.equal(leftover.out.refused.errorType, "unbound_run_ref");
+
+  const refused = await at.weef("run", file, "--values", '{"x":"/tmp/x"}', "--dry-run");
+  assert.equal(refused.code, 2, JSON.stringify(refused.out));
+  assert.equal(refused.out.refused.errorType, "unbound_run_ref");
+  assert.match(refused.out.refused.error, /write the value into the argv element literally \(or hand it to the probe through a file\)/u);
+});
+
+test("one refusal names every value that a saved graph lacks, also beside its contract", async () => {
+  const at = atWith();
+  await at.ok("save", "three", at.file("three.json", { name: "three", run_context: { required: ["a"], defaults: { d: "dd" } }, nodes: [{ id: "x", type: "agent", goal: "{run.a} {run.b} {run.d}" }, { id: "e", type: "echo", output: "{run.c}" }] }));
+  const { out } = await at.weef("run", "--from", "three", "--dry-run");
+  assert.deepEqual(out.refused.errors.map(({ field }: { readonly field: string }) => field), ["a", "b", "c"]);
+  // A file that includes it needs its own contract's keys besides.
+  const around = at.file("around.json", { name: "around", include: [{ as: "t", use: "three" }], run_context: { required: ["own"] }, nodes: [{ id: "o", type: "echo", output: "{run.own}" }] });
+  const { out: file } = await at.weef("run", around, "--dry-run");
+  assert.deepEqual(file.refused.errors.map(({ field }: { readonly field: string }) => field), ["a", "b", "c", "d", "own"]);
+});
+
+test("a map with no value says nothing to a saved graph, and a text cannot stand for the keys of its contract", async () => {
+  const at = atWith();
+  await at.ok("save", "own", at.file("own.json", { name: "own", nodes: [{ id: "e", type: "echo", output: "hi" }] }));
+  await at.ok("run", "--from", "own", "--values", "{}", "--dry-run");
+  await at.ok("save", "needs", at.file("needs.json", { name: "needs", run_context: { required: ["a"] }, nodes: [{ id: "e", type: "agent", goal: "do {run.a}" }] }));
+  const { out } = await at.weef("run", "--from", "needs", "--values", at.file("text.json", "please hurry"), "--dry-run");
+  assert.equal(out.refused.errorType, "run_context_contract_seed");
+});
+
+test("a step that where drops is not asked for the model it would have", async () => {
+  const at = atWith();
+  const file = at.file("dropped.json", { name: "dropped", params: { size: { kind: "tune", domain: ["s", "l"], default: "s" } }, nodes: [{ id: "e", type: "echo", output: "hi" }, { id: "a", type: "agent", goal: "do", model: "nope-9", where: { param: "size", in: ["l"] } }] });
+  await at.ok("run", file, "--dry-run");
+  await at.ok("save", "dropped", file);
+  await at.ok("run", "--from", "dropped", "--dry-run");
+});
+
+test("a patch of a run from a saved graph is filled with the values of the run", async () => {
+  const at = atWith();
+  await at.ok("save", "held", at.file("held.json", { name: "held", nodes: [{ id: "hold", type: "gate", question: "go?", options: ["yes", "no"] }, { id: "e", type: "echo", after: ["hold"], output: "was {run.x}" }] }));
+  const run = String((await at.ok("run", "--from", "held", "--values", '{"x":"v"}')).run);
+  await at.ok("wait", run);
+  await at.ok("amend", run, "--patch", at.file("patch.json", { nodes: { e: { output: "now {run.x}" } } }));
+  await at.ok("release", run, "hold", "yes");
+  const { view } = await at.ok("wait", run, "--detail");
+  assert.equal(stepOf(view, "e")?.["output"], "now v");
+});
+
+test("a saved graph asks for a value that is left only in a bead_close, and starts with it", async () => {
+  const at = box({ "*": { says: { ok: true } } }, { harnesses: { values: { module: join(import.meta.dirname, "support/values-adapter.ts") } } });
+  await at.ok("save", "close", at.file("close.json", {
+    name: "close",
+    params: { size: { kind: "tune", domain: ["s", "l"], default: "s" }, id: { kind: "pin" } },
+    nodes: [
+      { id: "a", type: "agent", goal: "do {run.id}", where: { param: "size", in: ["l"] } },
+      { id: "b", type: "agent", goal: "do", bead_close: { store: "/tmp/none", id: "{run.id}" } },
+    ],
+  }));
+  const { code, out } = await at.weef("run", "--from", "close", "--dry-run");
+  assert.equal(code, 2, JSON.stringify(out));
+  assert.match(out.refused.error, /'?id'?/u);
+  await at.ok("run", "--from", "close", "--values", '{"id":"b-1"}', "--dry-run");
+});

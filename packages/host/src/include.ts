@@ -12,6 +12,8 @@ export type Included = {
   readonly names: readonly string[];
   readonly notes: readonly string[];
   readonly inner: readonly Inner[];
+  /** The ids of the steps that came from a saved graph: core fills every text of these. */
+  readonly saved: readonly string[];
 };
 
 const KEYS = ["as", "use", "seeds", "exports", "after"];
@@ -32,7 +34,7 @@ export const withIncludes = (
   saved: (name: string) => Json | undefined,
   within: readonly string[] = [],
 ): Result.Result<Included, Refused> => {
-  if (!("include" in graph)) return Result.succeed({ graph, names: [], notes: [], inner: [] });
+  if (!("include" in graph)) return Result.succeed({ graph, names: [], notes: [], inner: [], saved: [] });
   const { include, ...plain } = graph;
   return Result.gen(function* () {
     if (!Array.isArray(include) || include.length === 0) return yield* Result.fail(no(undefined, "include must be a non-empty list of {as, use, seeds?, exports?, after?}"));
@@ -131,6 +133,7 @@ export const withIncludes = (
       names,
       notes,
       inner: [...missed.values()],
+      saved: included.flatMap(({ step }) => typeof step["id"] === "string" ? [step["id"]] : []),
     };
   });
 };
