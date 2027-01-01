@@ -326,3 +326,25 @@ test("a profile or model the harness refuses is refused before a value is asked 
   assert.equal(binding.code, 2, JSON.stringify(binding.out));
   assert.equal(binding.out.refused.errorType, "host_bound_key", JSON.stringify(binding.out));
 });
+
+test("one refusal names every value a params graph lacks, tunes without a default among them", async () => {
+  const at = atWith();
+  const three = at.file("three-params.json", {
+    name: "three-params",
+    params: { colour: { kind: "tune", domain: ["red", "blue"] }, tone: { kind: "tune", domain: ["calm", "loud"] }, who: { kind: "pin" } },
+    nodes: [{ id: "e", type: "echo", output: "{run.colour} {run.who} {run.tone}" }],
+  });
+  await at.ok("save", "three-params", three);
+  const { out } = await at.weef("run", "--from", "three-params", "--dry-run");
+  assert.equal(out.refused.errorType, "params_contract", JSON.stringify(out));
+  assert.deepEqual(out.refused.errors.map(({ node }: { readonly node: string }) => node), ["colour", "tone", "who"]);
+  const one = at.file("one-tune.json", {
+    name: "one-tune",
+    params: { colour: { kind: "tune", domain: ["red", "blue"] } },
+    nodes: [{ id: "e", type: "echo", output: "{run.colour}" }],
+  });
+  await at.ok("save", "one-tune", one);
+  const single = await at.weef("run", "--from", "one-tune", "--dry-run");
+  assert.equal(single.code, 2, JSON.stringify(single.out));
+  assert.match(single.out.refused.error, /colour: required tune is unbound, and it has no default/u);
+});

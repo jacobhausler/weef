@@ -367,6 +367,8 @@ function resolveParams(graph: MutableJsonObject, told: RunContextTold | undefine
       }
     } else if (d["kind"] === "pin" && finalRefs.has(slot)) {
       flag(slot, "required pin is unbound — pin slots carry run content and are never defaulted");
+    } else if (d["kind"] === "tune" && filledKeys(concrete, every).has(slot)) {
+      flag(slot, "required tune is unbound, and it has no default");
     }
   }
   if (violations.length > 0) {
