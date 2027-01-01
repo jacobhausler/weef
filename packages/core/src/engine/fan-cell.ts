@@ -73,7 +73,7 @@ export function cellRecord(cell: Cell, stamp: RecordStamp, rows: readonly Fanout
     .join(", ");
   return {
     status: "failed", output, ...stamp, errorClass: "precondition",
-    error: `no item was taken in: ${said === "" ? "no batch finished" : said}`,
+    error: `no item was taken in: ${said !== "" ? said : cell.disabled ? "its inputs could not be read" : "no batch finished"}`,
   };
 }
 
@@ -227,7 +227,7 @@ export function cellOpen(wave: CellWave, fan: AgentNode, dispatched: number): vo
     inflight: 0,
     // Frozen here: every batch of one fan sees these same inputs.
     inputs: inputs.section,
-    // A partner whose inputs could not be built has no cell, but its ledger is still written.
+    // A partner whose inputs could not be built has no cell that dispatches, but its ledger is still written.
     disabled: inputs.error !== undefined,
   });
 }

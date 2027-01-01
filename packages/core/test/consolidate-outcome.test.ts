@@ -61,12 +61,12 @@ test("a consolidate step that lost some answers is partial, names the missing, a
     ["done", "failed", "precondition", "blocked_by_partial_ancestor: fold"]);
 });
 
-test("a consolidate step whose inputs cannot be read fails with no batch finished and names every item missing", () => {
+test("a consolidate step whose inputs cannot be read fails, says so, and names every item missing", () => {
   const got = play([fan(["a", "b"]), fold({ inputs: ["fan"] })],
     { "fan#0": says({ i: 0 }), "fan#1": says({ i: 1 }), fold: says({ folded: true }) });
   const tally = got.rows["fold"] ?? {};
   assert.deepEqual([tally["status"], tally["error_class"], tally["error"]],
-    ["failed", "precondition", "no item was taken in: no batch finished"]);
+    ["failed", "precondition", "no item was taken in: its inputs could not be read"]);
   assert.deepEqual([(tally["output"] as Row)["consolidated"], (tally["output"] as Row)["missing"]], [0, [0, 1]]);
 });
 
