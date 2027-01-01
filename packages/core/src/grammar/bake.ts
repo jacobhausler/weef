@@ -1,17 +1,21 @@
 import type { JsonValue } from "./types.ts";
 import { isJsonObject } from "../json.ts";
 import { laneCeiling } from "./graph-walk.ts";
+import { withValues } from "./runrefs.ts";
 import { arr, isArr, isStr, obj } from "./wire.ts";
 import type { Dict } from "./wire.ts";
 
 // An explicit null counts as absent, so it cannot block a default.
 
-/** Whether a text begins with another one and not in the middle of a word: `rainbow` does not begin with `rain`. */
+/** Whether a text begins with another one that does not end in the middle of a word there. With `rain` as a value, a step whose own
+ *  context begins with `rainbow` would lose a shared `{run.TOPIC}` otherwise, and nobody would be told. */
 const beginsWith = (text: string, start: string): boolean =>
-  text.startsWith(start) && !(/[\p{L}\p{N}_]$/u.test(start) && /^[\p{L}\p{N}_]/u.test(text.slice(start.length)));
+  text.startsWith(start) && !(/[\p{L}\p{M}\p{N}_]$/u.test(start) && /^[\p{L}\p{M}\p{N}_]/u.test(text.slice(start.length)));
 
-/** `says` gives a text its values. A context that begins with the shared one, as it is written or as it comes out, does not get it again. */
-export function bakeDefaults(graph: Dict, says: (text: string) => string = (text) => text): Dict {
+/** A context that begins with the shared one does not get it again: as the two are written, or as they come out with `values`, which
+ *  are those of the launch. */
+export function bakeDefaults(graph: Dict, values: Readonly<Record<string, string>> = {}): Dict {
+  const said = (context: string): string => String(withValues({ context }, values)["context"]);
   const defaults = obj(graph["defaults"]) ?? {};
   const nodes = arr(graph["nodes"]).map((raw) => {
     if (!isJsonObject(raw)) return raw;
@@ -38,7 +42,7 @@ export function bakeDefaults(graph: Dict, says: (text: string) => string = (text
     }
     const pre = isStr(defaults["context"]) ? defaults["context"] : "";
     const own = isStr(n["context"]) ? n["context"] : "";
-    if (pre !== "" && !own.startsWith(pre) && !beginsWith(says(own), says(pre))) n["context"] = pre + (own !== "" ? `\n\n${own}` : "");
+    if (pre !== "" && !own.startsWith(pre) && !beginsWith(said(own), said(pre))) n["context"] = pre + (own !== "" ? `\n\n${own}` : "");
     return n;
   });
   return { ...graph, nodes: nodes };
