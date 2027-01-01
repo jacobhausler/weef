@@ -624,6 +624,7 @@ test("a default that holds the `{run.KEY}` of a key without a value is refused w
   for (const [name, nodes, better, says] of [
     ["argument", [writes(), gate({ wait: wait("/bin/ls", "-d", "{run.report}") })], "/tmp/r", /node 'g' wait\.until_argv\[2\] still references \{run\.dir\}/u],
     ["beside", [writes(), gate({ wait: wait("/bin/ls", "{run.dir}/report.md", "{run.report}") })], "/tmp/r", /node 'g' wait\.until_argv\[2\] still references \{run\.dir\}/u],
+    ["mixed", [writes(), gate({ wait: wait("/bin/ls", "{run.dir}{run.report}") })], "/r", /node 'g' wait\.until_argv\[1\] still references \{run\.dir\}/u],
     ["program", [writes(), gate({ wait: wait("{run.report}") })], "/bin/ls", /node 'g' wait\.until_argv\[0\] still references \{run\.dir\}/u],
     ["profile", [writes({ profile: "{run.report}" })], "reviewer", /profile '\{run\.dir\}\/report\.md' cannot be used/u],
     ["close", [writes({ bead_close: { store: "/s", id: "{run.report}" } })], "b-1", /bead_close\.id references \{run\.dir\}/u],
@@ -637,7 +638,7 @@ test("a default that holds the `{run.KEY}` of a key without a value is refused w
       assert.match(saved.out.refused.error, says, name);
       writeFileSync(join(at.home, "library", `${name}.json`), JSON.stringify(graph));
     }
-    assert.equal(saved.code === 0, ["argument", "beside", "program"].includes(name), name);
+    assert.equal(saved.code === 0, ["argument", "beside", "mixed", "program"].includes(name), name);
     for (const args of verbs(name)) {
       const { code, out } = await at.weef(...args);
       assert.equal(code, 2, `${args.join(" ")}: ${JSON.stringify(out)}`);

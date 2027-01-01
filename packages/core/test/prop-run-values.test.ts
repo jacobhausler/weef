@@ -178,11 +178,14 @@ test("a check of a saved graph that nobody gave values to calls good what a laun
     const seed = (SEED + at * 7919) >>> 0;
     const r = rng((seed ^ 0x2c1b_3c6d) >>> 0);
     const plain = makeCase(seed, at);
-    const { graph, values } = at % 4 === 1 ? chosen(plain, r) : plain;
+    const { graph: drawn, values } = at % 4 === 1 ? chosen(plain, r) : plain;
     const keys = Object.keys(values);
-    const defaults = Object.fromEntries(keys.filter(() => r.chance(0.15)).map((key) => [key, r.pick([`{run.${r.pick(keys)}}/report.md`, `{run.${r.pick(keys)}}`, "plain"])]));
+    // Two references in one text, of which a default may bring another and a launch give the other.
+    const said = keys.filter((key) => !values[key]?.includes("{run."));
+    const graph = { ...drawn, nodes: [...drawn["nodes"] as JsonObject[], { id: "two", type: "gate", wait: { every_s: 1, timeout_s: 9, until_argv: ["/bin/test", `${ref(r.pick(said))}${ref(r.pick(said))}`] } }] };
+    const defaults = Object.fromEntries(keys.filter(() => r.chance(0.15)).map((key) => [key, r.pick([`${ref(r.pick(keys))}/report.md`, ref(r.pick(keys)), "plain"])]));
     const open = keys.filter((key) => !Object.hasOwn(defaults, key));
-    const params = graph["params"] as JsonObject | undefined;
+    const params = drawn["params"] as JsonObject | undefined;
     const contract = params === undefined ? { run_context: { required: open, defaults } }
       : { params: { ...params, ...Object.fromEntries(Object.entries(defaults).map(([key, text]) => [key, { kind: "tune", domain: [text], default: text }])) } };
     const checked = launched({ ...graph, ...contract }, { runContext: { ...Object.fromEntries(open.map((key) => [key, key])), ...(params === undefined ? {} : { nobody: "nobody" }) }, everyText: true, guessedKeys: [...open, "nobody"] });
