@@ -172,10 +172,13 @@ test("an agent whose time limit was stored, and that ends by itself before weef 
   assert.deepEqual([at.left().map(({ pid }) => lives(pid)), await at.notes(run)], [[false, true], []]);
 });
 
-test("a kill that is told together with the end of a round ends what its agent left", async (t) => {
-  const at = leaving(t, { "a#0": { waitsFor: "a", exit: 1, leaves: 1 } });
-  const run = await at.start([agent("a", { retry: { transient: 1, bounded: 0 } })]);
+for (const key of ["a#0", "a#0@1"]) test(`a kill that is told together with the end of a round ends what its agent left, which is asked as ${key}`, async (t) => {
+  const at = leaving(t, { "a#0": WAITS, [key]: { waitsFor: "a", exit: 1, leaves: 1 } });
+  const steps = (goal: object) => [agent("a", { ...goal, retry: { transient: 1, bounded: 0 } })];
+  const run = await at.start(steps({}));
   await at.has("a#0");
+  if (key !== "a#0") await at.ok("amend", run, "--graph", at.graph(steps({ goal: "Another." })), "--accept", "*");
+  await at.has(key);
   at.die(run);
   at.file("a.go", "");
   await at.agents(run);
