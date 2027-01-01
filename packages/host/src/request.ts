@@ -29,7 +29,7 @@ export const WORDS = {
   text: "steer: what the agents of the step are to know, those at work and those that start later.",
   whole: "retry: run a failed fan-out whole, and not only its failed items.",
   revision: "amend, release, steer, kill, retry: the revision of the run that the sender saw, as status and wait show it; give it before the gate or step, as for release and steer every word behind them is the answer or the text. A command sent for another revision is refused with `stale_revision` and changes nothing else; amend --dry-run checks it too. Left out, the command is carried out as it comes. stop takes none.",
-  detail: "status, wait: every step in full, with what each step that has an answer output, and the file it is in.",
+  detail: "status, wait: every step in full, with what each step that has an answer output, and the file it is in. With or without it, each text under `unread` of a step has a `fate`: `unread` when it was not read, `unknown` when the harness cannot say.",
   limit: "list: how many of the newest runs, 50 when nobody says. Older ones that are not over are on it too; `more` is how many others there are, all of them over.",
   timeout_s: "wait: come back after so many seconds, whatever the run does. From 0 to a day.",
   description: "save: what the graph is for.",

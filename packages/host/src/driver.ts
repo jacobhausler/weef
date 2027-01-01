@@ -59,7 +59,7 @@ export const harnessFor = (id: string, dir: string, store: Store): Effect.Effect
   /** A prompt as it goes out: before a task stands what the harness holds its agent to, and in it what was written to the step. */
   const outgoing = (prompt: Prompt): Prompt => {
     const { key, text, launch } = prompt;
-    const out = withTexts(prompt, store, rounds.isNew(prompt));
+    const out = withTexts(prompt, store, rounds.isNew(prompt), id);
     const nodes: unknown = loadRun()?.launch.graph["nodes"];
     const step = Array.isArray(nodes) ? nodes.filter(isObject).find((node) => node["id"] === stepOf(key)) : undefined;
     const rules = step === undefined || !carriesTask(text, launch.prompt) ? [] : adapter.rules?.(agentOf(key, launch), step) ?? [];

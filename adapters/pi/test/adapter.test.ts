@@ -131,6 +131,13 @@ test("a reply that was cut off at the output limit says so, and how many tokens 
   assert.deepEqual(heard.turns.map((turn) => turn.answered), [true]);
 });
 
+test("a reply that broke off keeps its words in a turn that is not answered, and a refused request has a turn without any", () => {
+  const turnsOf = (content: readonly object[], errorMessage: string): unknown => adapter.hear({ stdout: JSON.stringify({ type: "message_end", message: { role: "assistant", content, stopReason: "error", errorMessage, usage: {} } }), stderr: "" })
+    .turns.map(({ answered, parts }) => [answered, parts]);
+  assert.deepEqual(turnsOf([{ type: "text", text: "Let me" }], "terminated"), [[false, [{ kind: "text", text: "Let me" }]]]);
+  assert.deepEqual(turnsOf([], "503: overloaded"), [[false, []]]);
+});
+
 test("an aborted message_end with empty content is no reply, so an interruption sends the first prompt again", () => {
   const message = { role: "assistant", content: [], stopReason: "aborted", errorMessage: "aborted", provider: "synthetic", model: "m", usage: {} };
   const stdout = [JSON.stringify({ type: "session", id: "session-0001" }), JSON.stringify({ type: "message_end", message }), JSON.stringify({ type: "agent_settled" })].join("\n");
