@@ -193,6 +193,12 @@ test("steps that are written with their keys in another order are the run's own,
   world.amend((graph) => { graph.nodes = turned(graph.nodes) as typeof graph.nodes; });
   world.end("a#0");
   assert.deepEqual(world.atWork, ["b#0@1"]);
+  // The order of what a gate offers is another matter.
+  const other = new World(ASKS);
+  other.tell({ do: "answer", gate: "ok", value: "yes" });
+  other.amend((graph) => { graph.nodes = (turned(graph.nodes) as typeof graph.nodes).map((node) => node.id === "ok" ? { ...node, options: ["no", "yes"] } : node); });
+  other.end("a#0");
+  assert.deepEqual([other.atWork, other.state("ok")], [[], "asking"]);
 
   // A driver of any version is handed the text that it has.
   let judged = 0;
