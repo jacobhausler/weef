@@ -2,7 +2,7 @@ import type { JsonValue } from "./types.ts";
 import { near } from "../near.ts";
 import { isJsonObject, pyList, pyRepr, pyStr } from "../json.ts";
 import { edgeErrors, gateErrors } from "./edges.ts";
-import type { GateProgram, NodeCtx } from "./edges.ts";
+import type { NodeCtx } from "./edges.ts";
 import { execErrors } from "./exec.ts";
 import type { ValidateEnv } from "./env.ts";
 import type { GraphError } from "./errors.ts";
@@ -60,7 +60,7 @@ export function beadCloseErrors(n: Dict, filled = false): GraphError[] {
 }
 
 // The per-node ladder, in the row order the snapshot pins; `judged` is told of each file that a gate's check will start.
-export function graphNodeErrors(nodes: readonly JsonValue[], env: ValidateEnv, defaults: unknown, judged: (program: GateProgram) => void): GraphError[] {
+export function graphNodeErrors(nodes: readonly JsonValue[], env: ValidateEnv, defaults: unknown, { judged, waits }: Pick<NodeCtx, "judged" | "waits">): GraphError[] {
   const errs: GraphError[] = [];
   const E = (node: JsonValue | null, field: string, msg: string): void => { errs.push({ node, field, msg }); };
   if (!isArr(nodes) || nodes.length === 0) return [{ node: null, field: "nodes", msg: "nodes must be a non-empty list" }];
@@ -219,6 +219,7 @@ export function graphNodeErrors(nodes: readonly JsonValue[], env: ValidateEnv, d
       get walls() { return walls ??= laneWallsOf([...byidOf.values()], defaults); },
       env,
       judged,
+      waits,
     };
     for (const row of gateErrors(nid, n, ctx)) errs.push(row);
     for (const row of edgeErrors(nid, n, ctx)) errs.push(row);

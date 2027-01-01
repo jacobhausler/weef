@@ -14,7 +14,7 @@ function withTexts(step: Json, change: (text: string) => string, patches = false
   const { type: own, options, wait, fanout, bead_close: close, by } = step;
   const type = own ?? inherited;
   return {
-    ...some(step, ["goal", "context", "question", "profile", "repo", ...(type === "echo" ? ["output"] : [])]),
+    ...some(step, ["goal", "context", "question", "profile", "repo", "default_option", ...(type === "echo" ? ["output"] : [])]),
     ...(options === undefined ? {} : { options: each(options) }),
     ...(isObject(wait) && "until_argv" in wait ? { wait: { ...wait, until_argv: each(wait["until_argv"]) } } : {}),
     ...(isObject(close) ? { bead_close: some(close, ["store", "id", "actor"]) } : {}),

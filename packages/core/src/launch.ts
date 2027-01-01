@@ -90,7 +90,7 @@ const beforeAsking = (graph: MutableJsonObject, env: ValidateEnv, refusal: Launc
 
 /** What a launch may say. `name` overrides the graph's own; the two widths are refused when the graph
  *  already declares them; `runContext` is a map of bindings or a seed note. `everyText` fills a `{run.KEY}` also
- *  where a launch leaves it as its author wrote it, in an echo's `output`, a gate's `options` and a check's
+ *  where a launch leaves it as its author wrote it, in an echo's `output`, a gate's `options` and `default_option` and a check's
  *  `until_argv`: `true` for a saved graph, or the ids of the saved steps of a graph that includes them. */
 export type LaunchArgs = {
   readonly name?: string;
@@ -115,7 +115,9 @@ export function parseGraph(name: string, text: string): { readonly graph: unknow
 /** Turn the submitted graph into the graph that runs, plus its bindings; every `params` violation arrives
  *  in ONE refusal, not one per field. */
 export function materialize(input: unknown, args: LaunchArgs, env: ValidateEnv): LaunchResult {
-  const submitted = judge(input, env);
+  // A text that this launch fills says nothing yet: what depends on it is judged once it is filled.
+  const waits = (step: string, text: string): boolean => fillsAll(step, args.everyText) && firstRunKey(text) !== null;
+  const submitted = judge(input, env, { waits });
   if (!submitted.ok) return fail(graphInvalid(submitted.errors));
   // Each of the two readings of `judged`, `document` in the bytes it arrived in and `baked` with the defaults in it, is a
   // wire document and not the typed `Graph`, whose `when` AST would fingerprint wrong.
@@ -137,7 +139,7 @@ export function materialize(input: unknown, args: LaunchArgs, env: ValidateEnv):
   if (LANE_WIDTH_KEYS.some((key) => argWidths[key] !== undefined)) {
     // A merged width can break the graph (`concurrency: 0`); the graph law catches it and the answer
     // carries the bytes that law finished.
-    const merged = judge(asRead, env);
+    const merged = judge(asRead, env, { waits });
     if (!merged.ok) return fail(graphInvalid(merged.errors));
     judged = merged;
   }
@@ -160,7 +162,7 @@ export function materialize(input: unknown, args: LaunchArgs, env: ValidateEnv):
     const seam = resolveParams(asRead, told, env, args.everyText);
     if ("refusal" in seam) return fail(seam.refusal);
     // The choice was made in the graph as it is written, so the defaults and presets are those of what was chosen.
-    const patched = judge(seam.graph, env, { baked: seam.baked });
+    const patched = judge(seam.graph, env, { baked: seam.baked, waits });
     if (!patched.ok) {
       return {
         ok: false,
@@ -427,11 +429,11 @@ function fillContract(contract: MutableJsonObject, told: RunContextTold | undefi
 
 type Bound = { readonly graph: MutableJsonObject } | { readonly refusal: LaunchRefusal };
 
-const fillsAll = (node: JsonObject, every: LaunchArgs["everyText"]): boolean => every === true || (Array.isArray(every) && every.includes(String(node["id"])));
+const fillsAll = (step: string, every: LaunchArgs["everyText"]): boolean => every === true || (Array.isArray(every) && every.includes(step));
 
 /** The keys of the texts that a launch with `every` fills. */
 const filledKeys = (graph: JsonObject, every: LaunchArgs["everyText"]): Set<string> => new Set(nodesOf(graph).flatMap((node) =>
-  filledEntries(node, fillsAll(node, every)).flatMap(({ text }) => [...text.matchAll(RUN_REF)].map(([, key = ""]) => key))));
+  filledEntries(node, fillsAll(String(node["id"]), every)).flatMap(({ text }) => [...text.matchAll(RUN_REF)].map(([, key = ""]) => key))));
 
 /** A seed appends to every first-wave agent and may not leave a reference dangling; a map substitutes once over
  *  the surface its launch fills and never re-interpolates. `every` names the nodes whose every operative text a
@@ -506,7 +508,7 @@ function bindRunContext(graph: MutableJsonObject, told: RunContextTold, every: t
   };
 
   try {
-    const next = nodes.map((raw): JsonValue => renderOperative(raw, render, fillsAll(raw, every)));
+    const next = nodes.map((raw): JsonValue => renderOperative(raw, render, fillsAll(String(raw["id"]), every)));
     return { graph: { ...graph, nodes: next } };
   } catch (failure) {
     if (failure instanceof BindingError) return bad(failure.message);
@@ -533,7 +535,7 @@ function unboundArgvRefs(graph: MutableJsonObject, every?: LaunchArgs["everyText
     + "write the value into the argv element literally (or hand it to the probe through a file); "
     + "refused before any write or spawn";
   for (const node of nodesOf(graph)) {
-    if (fillsAll(node, every)) continue;
+    if (fillsAll(String(node["id"]), every)) continue;
     const hit = firstRef(node, "argv");
     if (hit === null) continue;
     const id = String(node["id"]);

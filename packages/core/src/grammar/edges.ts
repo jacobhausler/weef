@@ -25,6 +25,8 @@ export type NodeCtx = {
   readonly nodes: ReadonlyMap<string, Raw>;
   readonly walls: LaneWalls;
   readonly env: ValidateEnv;
+  /** Whether the launch has still to write a value into this text of the step: what it says is not known yet. */
+  readonly waits: (step: string, text: string) => boolean;
   /** Told of each file a gate's check names by a bare name, as the check is judged. */
   readonly judged: (program: GateProgram) => void;
 };
@@ -169,7 +171,7 @@ export function gateErrors(id: string, node: Raw, ctx: NodeCtx): GraphError[] {
     const opt = declaredNonNull(node, "default_option");
     if (opt !== undefined) {
       if (!isStr(opt) || blank(opt)) out.push(row(id, "default_option", "default_option must be a non-empty string"));
-      else if (!isArr(opts) || !opts.includes(opt))
+      else if (!isArr(opts) || (!opts.includes(opt) && ![opt, ...opts].some((text) => isStr(text) && ctx.waits(id, text))))
         out.push(row(id, "default_option", `default_option ${show(opt)} must be one of the gate's options`));
       if (wait !== undefined)
         out.push(row(id, "default_option", "default_option applies to human gates, not machine wait-gates"));

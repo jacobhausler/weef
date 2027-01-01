@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import test from "node:test";
-import { box } from "./support/box.ts";
+import { box, until } from "./support/box.ts";
 
 const standin = join(import.meta.dirname, "support/standin-adapter.ts");
 const atWith = (harnesses: object = { standin: { module: standin } }) => box({ "*": { says: { ok: true } } }, { harnesses });
@@ -496,4 +496,29 @@ test("what a value says is data: a question with `{run.*}` in it starts, and is 
     assert.equal(code, 2, JSON.stringify(out));
     assert.match(out.refused.error, /\{run\.\*\}|'\*'/u);
   }
+});
+
+test("a default_option is filled as the options are, and judged against the filled ones", async () => {
+  const at = atWith();
+  const gate = { question: "Ship {run.v}?", options: ["ship {run.v}", "no"], default_option: "ship {run.v}", hold_timeout: 1 };
+  const size = { kind: "tune", domain: ["s", "l"], default: "s" };
+  await at.ok("save", "defaulted", at.file("defaulted.json", { name: "defaulted", params: { v: { kind: "pin" }, size }, nodes: [{ id: "g", type: "gate", question: "Go?", by: { size: { s: gate } } }] }));
+  const around = at.file("around-defaulted.json", { name: "around-defaulted", include: [{ as: "sub", use: "defaulted", seeds: { v: "9" } }], params: { size }, nodes: [{ id: "own", type: "echo", output: "own" }] });
+  for (const [id, ...args] of [["g", "--from", "defaulted", "--values", '{"v":"9"}'], ["sub__g", around]] as const) {
+    const run = String((await at.ok("run", ...args)).run);
+    const { view } = await at.ok("wait", run, "--detail");
+    assert.deepEqual(stepOf(view, id)?.["options"], ["ship 9", "no"]);
+    const over = await until(() => at.ok("status", run, "--detail"), ({ state }) => state === "over");
+    assert.equal((stepOf(over.view, id)?.["output"] as { readonly answer?: string } | undefined)?.answer, "ship 9");
+  }
+
+  // One that is an option only with the value in place is known to be one, or to be none, once the value is there.
+  await at.ok("save", "nine", at.file("nine.json", { name: "nine", run_context: { defaults: { v: "9" } }, nodes: [{ id: "g", type: "gate", ...gate, default_option: "ship 9" }] }));
+  await at.ok("run", "--from", "nine", "--dry-run");
+  const other = await at.weef("run", "--from", "nine", "--values", '{"v":"8"}', "--dry-run");
+  assert.equal(other.code, 2, JSON.stringify(other.out));
+  assert.match(other.out.refused.error, /node g: default_option: default_option "ship 9" must be one of the gate's options/u);
+  // A graph file leaves its options as they are written, so they are what it is judged by.
+  const file = await at.weef("validate", at.file("nine-file.json", { name: "nine-file", nodes: [{ id: "g", type: "gate", ...gate, default_option: "ship 9" }] }));
+  assert.match(file.out.refused.error, /default_option "ship 9" must be one of the gate's options/u);
 });

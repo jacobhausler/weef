@@ -38,6 +38,7 @@ export function operativeEntries(
   }
   if (typeOf === "echo" && isStr(node["output"])) push(["output"], node["output"], "literal");
   arr(node["options"]).forEach((o, i) => { if (isStr(o)) push(["options", i], o, "literal"); });
+  if (isStr(node["default_option"])) push(["default_option"], node["default_option"], "literal");
   const wait = obj(node["wait"]);
   if (wait !== undefined) argv(["wait", "until_argv"], wait["until_argv"]);
   const close = obj(node["bead_close"]);

@@ -1,7 +1,7 @@
 import type { GraphError, GraphWarning, ResolvedRoutes, ValidateResult } from "./errors.ts";
 import { DoorFault } from "./errors.ts";
 import type { ValidateEnv } from "./env.ts";
-import type { GateProgram } from "./edges.ts";
+import type { GateProgram, NodeCtx } from "./edges.ts";
 import type { NonEmpty } from "./types.ts";
 import { obj, type Dict } from "./wire.ts";
 import { knobErrors, structuralErrors } from "./rules-graph.ts";
@@ -47,7 +47,10 @@ type Judged = {
 /** Every rule but the ones about routes, then the defaults bake, unless the caller has it done. The names in `baked` are still the
  * author's; a graph that is `authored: false` has its defaults and values in it, so a model on a node of it may come from
  * `defaults`, and what a `{run.` in a text of it says is data. */
-export function judge(raw: unknown, env: ValidateEnv, { authored = true, baked: done }: { readonly authored?: boolean; readonly baked?: Dict } = {}): Judged | Refused {
+export function judge(
+  raw: unknown, env: ValidateEnv,
+  { authored = true, baked: done, waits = () => false }: { readonly authored?: boolean; readonly baked?: Dict; readonly waits?: NodeCtx["waits"] } = {},
+): Judged | Refused {
   const parsed = parse(raw);
   const warnings: (string | GraphWarning)[] = [];
   if (parsed.envelope !== undefined) {
@@ -62,7 +65,7 @@ export function judge(raw: unknown, env: ValidateEnv, { authored = true, baked: 
   ];
 
   const programs: GateProgram[] = [];
-  errors.push(...graphNodeErrors(parsed.nodes, env, graph["defaults"], (program) => { programs.push(program); }));
+  errors.push(...graphNodeErrors(parsed.nodes, env, graph["defaults"], { judged: (program) => { programs.push(program); }, waits }));
   if (authored) errors.push(...routeIntentRows(graph, env), ...runRefScan(graph, parsed.nodes));
   errors.push(...ledgerStructuralErrors(graph));
   if (errors.length > 0) return failWith(errors);
