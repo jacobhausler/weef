@@ -111,8 +111,7 @@ function cellOnItem(cell: Cell, index: number, status: NodeStatus): {
   readonly cell: Cell;
   readonly flush: CellBatch | undefined;
 } {
-  // A cell that cannot dispatch holds nothing back: the tally names every item no batch answered for.
-  if (cell.disabled || !served(status)) return { cell, flush: undefined };
+  if (!served(status)) return { cell, flush: undefined };
   if (cell.pending.includes(index)
     || cell.planned.some((pair) => pair.items.includes(index))
     || cell.finals.some((final) => final.items.includes(index))) return { cell, flush: undefined };
@@ -190,11 +189,12 @@ function cellBatchPrompt(
 // Reads, not maps: both writes belong to the checkpoint, which is the wave's tables to write.
 export type CellWave = {
   readonly cells: Map<NodeId, Cell>;
+  readonly records: ReadonlyMap<NodeId, NodeRecord>;
+  /** The rows of a fan-out, also of one that is over. */
   readonly rowsOf: (fan: NodeId) => ReadonlyMap<number, FanoutItem>;
   readonly itemsOf: (fan: NodeId) => readonly JsonValue[];
   readonly nodeById: ReadonlyMap<NodeId, Node>;
   readonly partnerInputs: (partner: AgentNode) => Inputs;
-  readonly isOver: (partner: NodeId) => boolean;
   readonly memberRecordFile: (fan: NodeId, index: number) => string;
   readonly nodesDir: string;
 };
@@ -228,33 +228,32 @@ export function cellOpen(wave: CellWave, fan: AgentNode, dispatched: number): vo
     inflight: 0,
     // Frozen here: every batch of one fan sees these same inputs.
     inputs: inputs.section,
-    // A partner whose inputs could not be built, or that was killed before this, has no cell that dispatches, but its ledger
-    // is still written.
-    disabled: inputs.error !== undefined || wave.isOver(partner.id),
+    // A partner whose inputs could not be built has no cell, but its ledger is still written.
+    disabled: inputs.error !== undefined,
   });
 }
 
-export function cellFold(wave: CellWave): readonly CellBatchChild[] {
+/** Puts every answer that no batch has had into one. Of a fan-out that is over, or that `closes` now, what is left makes the
+ *  last batch. */
+export function cellFold(wave: CellWave, closes?: NodeId): readonly CellBatchChild[] {
   const owed: CellBatchChild[] = [];
   for (const [fanId, started] of [...wave.cells]) {
+    // A cell that cannot dispatch holds nothing back: the tally names every item no batch answered for.
+    if (started.disabled || wave.records.has(started.partner)) continue;
     let cell = started;
     for (const [index, row] of [...wave.rowsOf(fanId)].sort((a, b) => a[0] - b[0])) {
       const folded = cellOnItem(cell, index, itemStatus(row));
       cell = folded.cell;
       if (folded.flush !== undefined) owed.push(batchChild(wave, cell, folded.flush));
     }
+    if (cell.pending.length > 0 && (fanId === closes || served(wave.records.get(fanId)?.status))) {
+      const last = takeBatch(cell);
+      cell = last.cell;
+      owed.push(batchChild(wave, cell, last.flush));
+    }
     if (cell !== started) wave.cells.set(fanId, cell);
   }
   return owed;
-}
-
-// The open batch closes with its tail NAMED at the wave boundary, never dropped.
-export function cellFlush(wave: CellWave, fan: NodeId): readonly CellBatchChild[] {
-  const started = wave.cells.get(fan);
-  if (started === undefined || started.pending.length === 0) return [];
-  const flushed = takeBatch(started);
-  wave.cells.set(fan, flushed.cell);
-  return [batchChild(wave, flushed.cell, flushed.flush)];
 }
 
 // A dead batch fails its row; a verdict for a batch no ledger planned is not about this cell.

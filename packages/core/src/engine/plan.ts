@@ -44,6 +44,8 @@ export type Action =
   | { readonly kind: "spawnAgent"; readonly node: AgentNode; readonly fanout?: FanoutPlan; readonly items: NonEmpty<AgentItem>; readonly inputs: string;
       /** A fan that has begun and may start no more of its items, and why. */
       readonly refused?: BudgetDenial }
+  /** The consolidate step behind this fan-out begins, and the fan-out is over. */
+  | { readonly kind: "openCell"; readonly fan: AgentNode }
   | { readonly kind: "spawnGate"; readonly node: GateNode }
   /** Offered at every wake until it runs: how many commands may run at a time is the caller's to keep. */
   | { readonly kind: "spawnExec"; readonly node: ExecNode }
@@ -397,6 +399,13 @@ export function plan(
     if (capped()) return spawns.filter((spawn) => spawn.kind === "spawnAgent" && begun(spawn.node.id));
     for (const node of commands) spawns.push({ kind: "spawnExec", node });
     gates.forEach(start);
+    // A consolidate step begins with its fan-out. One that starts over once that has ended waits for the steps before it, as
+    // those may run again too.
+    for (const node of aborted === undefined ? nodes : []) {
+      if (node.type !== "agent" || node.consolidate === undefined || states.get(node.id) !== "pending") continue;
+      const fan = byId.get(node.consolidate.from);
+      if (fan?.type === "agent" && served(states.get(fan.id)) && ctx.cells?.has(fan.id) !== true && release.noneToCome(node)) spawns.push({ kind: "openCell", fan });
+    }
     return spawns;
   }
 

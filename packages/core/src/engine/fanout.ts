@@ -267,6 +267,17 @@ export function closedRows(record: NodeRecord): readonly FanoutRow[] {
   return Array.isArray(rows) ? rows as unknown as readonly FanoutRow[] : [];
 }
 
+/** The same rows as the items they were. How long an item ran is not in its row, and neither is what it cost: the step's
+ *  record has the sum. */
+export function closedItems(record: NodeRecord): ReadonlyMap<number, FanoutItem> {
+  return new Map(closedRows(record).map(({ item, status, error_class: errorClass, error, output, attempts, remaining, ...rest }, index) => [index, {
+    kind: "child", item, status, ms: null, ...servedOf(rest),
+    ...(errorClass === undefined ? {} : { errorClass }), ...(error === undefined ? {} : { error }),
+    ...(output === undefined ? {} : { output }), ...(attempts === undefined ? {} : { attempts }),
+    ...(remaining === undefined ? {} : { remaining }),
+  }]));
+}
+
 export function childItemRow(items: readonly JsonValue[], index: number, disposed: Settled,
   ms: number | null): FanoutItem {
   return {

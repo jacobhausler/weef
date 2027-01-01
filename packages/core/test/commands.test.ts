@@ -14,7 +14,7 @@ import {
 import { gauntletCase, rng, type Rng } from "./support/gen.ts";
 
 import { agent, NO_FILES } from "./support/simulate.ts";
-const OPENING = { env: hostEnv(), model: { provider: "test", modelId: "test" } };
+const OPENING = { env: { ...hostEnv(), serves: { repo: true as const } }, model: { provider: "test", modelId: "test" } };
 
 /** The run dir is a name only: nothing is written below it. */
 function openedRun(graph: JsonObject, host: Host, runDir = "/tmp/weef-commands"): Run {
@@ -29,14 +29,25 @@ class World {
   /** Every prompt that was ever sent, in order. */
   readonly sent: Prompt[] = [];
   readonly rounds: Record<string, Round> = {};
+  /** The files of the run dir by path. */
+  readonly files: Record<string, string>;
+  /** The repositories with work in them that nobody has committed. */
+  readonly dirty = new Set<string>();
   #commands = 0;
 
-  constructor(graph: JsonObject) {
+  constructor(graph: JsonObject, files: Record<string, string> = {}) {
+    this.files = files;
     this.run = openedRun(graph, this.host);
     this.#settle();
   }
 
-  get host(): Host { return { nowMs: this.nowMs, draw: () => 0, files: NO_FILES }; }
+  get host(): Host {
+    return {
+      nowMs: this.nowMs, draw: () => 0,
+      files: { ...NO_FILES, read: (path) => this.files[path] === undefined ? undefined : Buffer.from(this.files[path]) },
+      unkept: (promise) => "repo" in promise && this.dirty.has(promise.repo) ? "it has uncommitted changes" : undefined,
+    };
+  }
   get view(): View { return view(this.run); }
   get atWork(): readonly string[] { return want(this.run).prompts.map(({ key }) => key); }
   state(step: string): string { return this.view.steps.find(({ id }) => id === step)?.state ?? "missing"; }
@@ -499,6 +510,79 @@ test("a retry of a consolidate step whose inputs could not be read asks its batc
   assert.match(world.sent.at(-1)?.text ?? "", /count twice/u, "the batch was asked without its inputs");
 });
 
+test("a retry reads the inputs of a consolidate step once the step they come from has run again", () => {
+  for (const caught of [false, true]) {
+    const world = new World({ name: "fold", nodes: [
+      { id: "fan", type: "agent", goal: "do {item}", fanout: { goal: "do {item}", items: ["p", "q"], quorum_mode: "all" } },
+      agent("ctx"),
+      agent("fold", { after: ["fan", "ctx"], inputs: ["ctx.rules"], consolidate: { from: "fan", batch: 2 }, ...(caught ? { on_fail: "skip" } : {}) }),
+    ], result: "fold" });
+    world.end("fan#0", { ok: 0 }).end("fan#1", { ok: 1 }).end("ctx#0", "dies");
+    assert.equal(world.record("fold")[caught ? "caughtError" : "error"], "no item was taken in: its inputs could not be read");
+    assert.deepEqual([...steps(world.tell({ do: "retry" }))].sort(), ["ctx", "fold"]);
+    assert.deepEqual(world.atWork, ["ctx#0@1"]);
+    world.end("ctx#0@1", { rules: "count twice" });
+    assert.deepEqual(world.atWork, ["fold#1@1"]);
+    assert.match(world.sent.at(-1)?.text ?? "", /count twice/u, "the batch was asked without its inputs");
+    world.end("fold#1@1");
+    assert.equal(world.view.state === "over" && world.view.verdict, "done");
+  }
+});
+
+test("a consolidate step that starts over waits for a step before it that runs again, and for none that cannot run", () => {
+  const graph = { name: "fold", nodes: [
+    { id: "fan", type: "agent", goal: "do {item}", fanout: { goal: "do {item}", items: ["p", "q"], quorum_mode: "all" } },
+    agent("a"), agent("ctx", { after: ["a"] }),
+    agent("fold", { after: ["fan", "ctx"], consolidate: { from: "fan", batch: 2 } }),
+  ], result: "fold" };
+  const runs = new World(graph);
+  runs.end("a#0").end("ctx#0", { rules: "count once" }).end("fan#0").end("fan#1").end("fold#1");
+  runs.amend((edited) => { goalOf(edited, "ctx", "another"); }, ["fold"]);
+  assert.deepEqual(runs.atWork, ["ctx#0@1"]);
+  runs.end("ctx#0@1", { rules: "count twice" });
+  assert.deepEqual(runs.atWork, ["fold#1@1"]);
+  assert.match(runs.sent.at(-1)?.text ?? "", /count twice/u, "the batch was asked without what the edited step says");
+  const cannot = new World(graph);
+  cannot.end("a#0", "dies").end("fan#0").end("fan#1").end("fold#1");
+  cannot.amend((edited) => { goalOf(edited, "fold", "another"); }, ["fold"]);
+  assert.deepEqual(cannot.atWork, ["fold#1@1"]);
+});
+
+/** What a fan-out promises, and what becomes of that once it is over. Some of its items have no answer: the quorum or the budget was there first. */
+const ENDED: readonly { readonly what: string; readonly fan: JsonObject; readonly budget?: number; readonly since: (world: World) => void }[] = [
+  { what: "a file it left that a later step has moved", fan: { effects: [{ file: "out/parts.md" }] }, since: ({ files }) => { delete files["out/parts.md"]; } },
+  { what: "a repository that a later step writes in", fan: { repo: "/srv/repo" }, since: ({ dirty }) => { dirty.add("/srv/repo"); } },
+  { what: "a budget that refused some of its items", fan: {}, budget: 60, since: () => {} },
+];
+
+test("what a fan-out came to stands whatever happens to its files, its repository and the budget, and its consolidate step goes on with it", () => {
+  for (const { what, fan: more, budget, since } of ENDED) for (const how of ["another step is edited", "its consolidate step is edited", "a lost batch is asked again"]) {
+    // A run that a budget has ended starts nothing new, and no retry takes it up.
+    if (budget !== undefined && how !== "another step is edited") continue;
+    const where = `${what}, and ${how}`;
+    const world = new World({ name: "ended", item_concurrency: 1, ...(budget === undefined ? {} : { budget: { tokens: budget } }), nodes: [
+      { id: "fan", type: "agent", goal: "do {item}", fanout: { goal: "do {item}", items: ["p", "q", "r", "s", "t"] }, ...more },
+      agent("fold", { after: ["fan"], consolidate: { from: "fan", batch: 2 } }), agent("side"),
+    ], result: "fold" }, { "out/parts.md": "parts" });
+    for (let at = 0; world.state("fan") === "running"; at += 1) world.end(`fan#${String(at)}`, { ok: at }, 20);
+    const fan = (): JsonValue => ({ record: world.record("fan"), view: world.view.steps.find(({ id }) => id === "fan") as unknown as JsonValue });
+    const ended = JSON.stringify(fan());
+    const asked = world.atWork.filter((key) => key.startsWith("fold#")).length;
+    assert.ok(asked > 0 && ["done", "partial"].includes(world.state("fan")), where);
+    since(world);
+    if (how === "another step is edited") world.amend((graph) => { goalOf(graph, "side", "another"); });
+    else if (how === "its consolidate step is edited") world.amend((graph) => { goalOf(graph, "fold", "another"); });
+    else {
+      for (const key of world.atWork) world.end(key, "dies");
+      assert.deepEqual([...steps(world.tell({ do: "retry" }))].sort(), ["fold", "side"], where);
+    }
+    assert.equal(world.atWork.filter((key) => key.startsWith("fold#")).length, asked, where);
+    for (const key of world.atWork) world.end(key);
+    assert.equal(JSON.stringify(fan()), ended, where);
+    assert.deepEqual([world.state("fold"), world.view.state === "over" && world.view.verdict], ["done", budget === undefined ? "done" : "partial"], where);
+  }
+});
+
 test("a killed consolidate step stays down when another step is edited, and a retry asks it again", () => {
   const world = new World({ name: "fold", nodes: [
     { id: "fan", type: "agent", goal: "do {item}", fanout: { goal: "do {item}", items: ["p", "q", "r", "s", "t", "u"], quorum_mode: "all" } },
@@ -574,14 +658,29 @@ test("an edited consolidate step is asked to fold the answers that its fan-out h
   assert.deepEqual([world.state("tally"), (world.record("tally")["output"] as JsonObject)["consolidated"]], ["done", 2]);
 });
 
-test("an edited consolidate step asks nobody when its fan-out has failed", () => {
+test("an edited consolidate step asks nobody when its fan-out has failed, and that stays as it ended", () => {
+  for (const [caught, comesTo] of [[{}, "failed"], [{ on_fail: "skip" }, "skipped"]] as const) {
+    const world = new World({ name: "fold", nodes: [
+      { id: "fan", type: "agent", goal: "do {item}", fanout: { goal: "do {item}", items: ["p", "q"], quorum: 2 }, ...caught },
+      agent("tally", { after: ["fan"], consolidate: { from: "fan", batch: 1 } }),
+    ], result: "tally" });
+    world.end("fan#0", { ok: 0 }).end("tally#1").end("fan#1", "dies");
+    const fan = world.record("fan");
+    world.amend((graph) => { goalOf(graph, "tally", "another way"); }, ["tally", "fan"]);
+    assert.deepEqual([world.atWork, world.state("fan"), world.state("tally")], [[], comesTo, comesTo]);
+    assert.deepEqual(world.record("fan"), fan);
+  }
+});
+
+test("a consolidate step that is put behind a fan-out that is over folds its answers", () => {
   const world = new World({ name: "fold", nodes: [
-    { id: "fan", type: "agent", goal: "do {item}", fanout: { goal: "do {item}", items: ["p", "q"], quorum: 2 }, on_fail: "skip" },
-    agent("tally", { after: ["fan"], consolidate: { from: "fan", batch: 1 } }),
-  ], result: "tally" });
-  world.end("fan#0", { ok: 0 }).end("tally#1").end("fan#1", "dies");
-  world.amend((graph) => { goalOf(graph, "tally", "another way"); }, ["tally", "fan"]);
-  assert.deepEqual([world.atWork, world.state("tally")], [[], "failed"]);
+    { id: "fan", type: "agent", goal: "do {item}", fanout: { goal: "do {item}", items: ["p", "q", "r"], quorum_mode: "all" } }, agent("side"),
+  ], result: "side" });
+  world.end("fan#0", { ok: 0 }).end("fan#1", { ok: 1 }).end("fan#2", { ok: 2 });
+  world.amend((graph) => { graph.nodes.push(agent("tally", { after: ["fan"], consolidate: { from: "fan", batch: 2 } }) as Record<string, JsonValue>); });
+  assert.deepEqual(world.atWork, ["side#0", "tally#1@1", "tally#2@1"]);
+  world.end("side#0").end("tally#1@1").end("tally#2@1");
+  assert.deepEqual([world.view.state === "over" && world.view.verdict, (world.record("tally")["output"] as JsonObject)["consolidated"]], ["done", 3]);
 });
 
 test("a budget counts the items of a fan-out whose consolidate step alone starts over", () => {

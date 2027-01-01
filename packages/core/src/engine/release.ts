@@ -57,6 +57,8 @@ function deadSet(nodes: readonly Node[], states: ReadonlyMap<NodeId, ReadStatus>
 type ReleaseLaw = {
   readonly depsOk: (node: Node) => boolean;
   readonly depsRes: (node: Node) => boolean;
+  /** Every step of its `after` is over, or can never come. */
+  readonly noneToCome: (node: Node) => boolean;
   /** The steps of its `after` that hold a step back now. */
   readonly holdsBack: (node: Node) => readonly NodeId[];
 };
@@ -87,6 +89,7 @@ export function releaseLaw(
   return {
     depsOk: (node) => afterDeps(node).every((dep) => edgeOk(node, dep)),
     holdsBack: (node) => afterDeps(node).filter((dep) => node.type === "join" ? !settled(state(dep)) : !edgeOk(node, dep)),
+    noneToCome: (node) => afterDeps(node).every((dep) => settled(state(dep)) || orderOk(dep)),
     depsRes: (node) => afterDeps(node).every(
       (dep) => settled(state(dep)) || (orderOnlyOf(node).includes(dep) && orderOk(dep)),
     ),
