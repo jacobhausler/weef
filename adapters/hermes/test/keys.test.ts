@@ -178,6 +178,9 @@ test("an agent that answers once gets no tools, and a title goes to a Hermes tha
   assert.equal((await at.start(nodes)).code, 0);
   await at.over();
   assert.deepEqual(flags(), [[",", "2", undefined], [undefined, "9", undefined]]);
+  const told = (key: string): string => readFileSync(at.kept(key, "prompt.txt"), "utf8");
+  assert.match(told("works#0/1"), /save its JSON as answer\.json in your working directory, and write it again whenever your answer changes/u);
+  assert.doesNotMatch(told("once#0/1"), /answer\.json/u, "one without tools is told to save a file");
   const newer = home({ "*": SAYS });
   writeFileSync(newer.script, JSON.stringify({ agents: { "*": SAYS }, titles: true }));
   assert.equal((await newer.start(nodes)).code, 0);
@@ -226,6 +229,7 @@ test("a step that may only read goes only where the plugin of that Hermes says t
     assert.equal(promptOf("look").split("\n\n")[0], readOnly);
     assert.equal(promptOf("there").split("\n\n")[0], readOnly);
     assert.ok(!promptOf("works").includes(readOnly), "a step that may write was told that it may only read");
+    assert.deepEqual(["look", "there", "works"].filter((step) => promptOf(step).includes("answer.json")), ["works"], "one that may not write is told to save a file");
     assert.deepEqual(asked(at.script).slice(before).filter((argv) => argv.includes("weef-plugin")), [["weef-plugin"], ["-p", "writer", "weef-plugin"]], "the fence is asked of the Hermes of each profile, and the config is not read for a name");
     assert.deepEqual(asked(at.script).slice(before).filter((argv) => argv.includes("config")), [], "the config was read for a plugin name");
   }
