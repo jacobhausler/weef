@@ -137,17 +137,21 @@ test("one command or session that cannot be ended keeps no other from it, and wh
   const { gateway } = at;
   for (const id of ["old", "next", "two"]) gateway.chat(id, false);
   gateway.goesOn("old", "next");
-  const gone = gateway.leave("next");
+  const [denied, gone] = [gateway.leave("next"), gateway.leave("next")];
   const undated = [gateway.leave("next", { started_epoch: null }), gateway.leave("next", { started_epoch: 0 })];
   const ended = [gateway.leave("next"), gateway.leave("two")];
-  // It ends by itself between the list and the kill.
-  gateway.after = (method) => { if (method === "process.list") gateway.left.delete(gone); };
+  // Only the first is refused, and the second ends by itself between the list and the kill.
+  gateway.refuse("process.kill", "denied");
+  gateway.after = (method) => {
+    if (method === "process.list") gateway.left.delete(gone);
+    if (method === "process.kill") gateway.refuse("process.kill", undefined);
+  };
   const answers = await endLeft(["old", "deleted", "two"]);
   process.kill(-gone.pid, "SIGKILL");
   await areGone(...ended.map(({ pid }) => pid));
-  assert.ok(undated.every(({ pid }) => lives(pid)));
+  assert.ok([denied, ...undated].every(({ pid }) => lives(pid)));
   assert.deepEqual(answers.map(({ session }) => session), ["old", "deleted", "two"]);
-  assert.match(answers[0]?.why ?? "", /^could not end 2 of its commands: proc_\w+ \(sleep 300\): Hermes does not say when it was started.*; proc_/u);
+  assert.match(answers[0]?.why ?? "", /^could not end 3 of its commands: proc_\w+ \(sleep 300\): denied; proc_\w+ \(sleep 300\): Hermes does not say when it was started.*; proc_/u);
   assert.deepEqual([answers[1]?.why, answers[2]?.why, gateway.clients()], [undefined, undefined, 1]);
 });
 
