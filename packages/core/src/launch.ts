@@ -80,7 +80,7 @@ const fail = (refusal: LaunchRefusal): LaunchResult => ({ ok: false, ...refusal 
 /** A key this harness refuses anyway stands before any value that a refusal would ask for; so does a `{run.KEY}`
  *  in the argv of a check that this launch never fills, and a profile or model that is wrong as this launch reads it. */
 const beforeAsking = (graph: MutableJsonObject, env: ValidateEnv, refusal: LaunchRefusal, every?: LaunchArgs["everyText"]): LaunchRefusal => {
-  const first = unservedKeys(graph, env) ?? unboundArgvRefs(graph, every);
+  const first = unservedKeys(graph, env) ?? unboundArgvRefs(graph, every) ?? reworkRefusal(graph);
   if (first !== null) return first;
   // The graph as it stands, before any value is substituted: a profile or model refused here would be refused anyway.
   const routed = routeNodes(structuredClone(graph), env, { filled: false });
@@ -229,7 +229,7 @@ export function materialize(input: unknown, args: LaunchArgs, env: ValidateEnv):
 
   // Filling is behind us whether or not a binding came: a bead_close ref still standing was given no value.
   const closes = nodesOf(concrete).flatMap((n) => beadCloseErrors(n, env.serves?.bead_close === true));
-  if (closes.length > 0) return fail(graphInvalid(some(closes)));
+  if (closes.length > 0) return fail(beforeAsking(concrete, env, graphInvalid(some(closes)), args.everyText));
 
   // After filling, so a profile a run context names is judged by what it came out as.
   const routed = routeNodes(concrete, env, { guessed: guessedSteps });
@@ -341,8 +341,10 @@ function resolveParams(graph: MutableJsonObject, told: RunContextTold | undefine
     flag("*", "where gates removed every node — this binding launches an empty graph");
     return { refusal: violationRefusal(violations) };
   }
-  // A choice that is wrong or that nobody made says nothing of the steps: what the harness refuses of them is no answer yet.
-  const chose = violations.length === 0 && kept.every((n) => Object.keys(obj(n["by"]) ?? {}).every((slot) => Object.hasOwn(eff, slot)));
+  // A choice that is wrong says nothing of the steps, and one that nobody made nothing of those it would change: what the
+  // harness refuses of them is no answer yet.
+  const chose = violations.length === 0;
+  const settled = kept.filter((n) => Object.keys(obj(n["by"]) ?? {}).every((slot) => Object.hasOwn(eff, slot)));
   for (const n of kept) {
     const by = obj(n["by"]);
     if (by !== undefined) {
@@ -377,7 +379,7 @@ function resolveParams(graph: MutableJsonObject, told: RunContextTold | undefine
     }
   }
   if (violations.length > 0) {
-    return { refusal: chose ? beforeAsking(concrete, env, violationRefusal(violations), every) : violationRefusal(violations) };
+    return { refusal: chose ? beforeAsking({ ...concrete, nodes: settled }, env, violationRefusal(violations), every) : violationRefusal(violations) };
   }
 
   return { graph: concrete, binding: eff };

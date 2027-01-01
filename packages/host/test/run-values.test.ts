@@ -306,6 +306,47 @@ test("a tune without a default that drives by is named, not the profile it has n
   assert.equal(chosen.code, 0, JSON.stringify(chosen.out));
 });
 
+test("what is refused of one step is said first, also while the choice of another step is open", async () => {
+  const at = box({ "*": { says: { ok: true } } }, { harnesses: { standin: { module: standin }, values: { module: join(import.meta.dirname, "support/values-adapter.ts") } } });
+  const open = at.file("open.json", {
+    name: "open",
+    params: { size: { kind: "tune", domain: ["s", "l"] }, x: { kind: "pin" } },
+    nodes: [
+      { id: "a", type: "agent", goal: "own {run.x}", by: { size: { s: { goal: "small {run.x}" }, l: { goal: "large {run.x}" } } } },
+      { id: "b", type: "agent", goal: "do", profile: "reviewer" },
+    ],
+  });
+  await at.ok("save", "open", open, "--on", "values");
+  for (const values of [[], ["--values", '{"size":"s","x":"v"}']]) {
+    const { code, out } = await at.weef("run", "--from", "open", "--on", "standin", ...values, "--dry-run");
+    assert.equal(code, 2, JSON.stringify(out));
+    assert.match(out.refused.error, /profile 'reviewer' cannot be used: this host has \[\]/u);
+  }
+
+  // `rework` is refused on every harness, so no value is asked for first.
+  for (const block of [{ run_context: { required: ["x"] } }, { params: { x: { kind: "pin" } } }, {}]) {
+    const loop = at.file("loop.json", {
+      name: "loop", ...block,
+      nodes: [{ id: "a", type: "agent", goal: "do {run.x}" }, { id: "b", type: "agent", goal: "judge", after: ["a"], rework: { to: "a", max_iters: 2 } }],
+    });
+    const { code, out } = await at.weef("run", loop, "--on", "standin", "--dry-run");
+    assert.equal(code, 2, JSON.stringify(out));
+    assert.match(out.refused.error, /^rework: /u, JSON.stringify(block));
+  }
+
+  // The reference in `bead_close` has no value, and the profile of the other step is wrong whatever it is.
+  const close = at.file("close.json", {
+    name: "close",
+    nodes: [
+      { id: "a", type: "agent", goal: "do", bead_close: { store: "/tmp/none", id: "{run.id}" } },
+      { id: "b", type: "agent", goal: "do", profile: "nobody" },
+    ],
+  });
+  const wrong = await at.weef("run", close, "--on", "values", "--dry-run");
+  assert.equal(wrong.code, 2, JSON.stringify(wrong.out));
+  assert.match(wrong.out.refused.error, /profile 'nobody' cannot be used/u);
+});
+
 test("a profile or model the harness refuses is refused before a value is asked for", async () => {
   const at = box({ "*": { says: { ok: true } } }, { harnesses: { standin: { module: standin }, values: { module: join(import.meta.dirname, "support/values-adapter.ts") } } });
   // A graph file: no value of the contract can make the model known.

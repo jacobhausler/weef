@@ -133,7 +133,7 @@ test("a saved graph with its values and the same graph written out by hand are a
     delete short[made.missingKey];
     const refused = open(made.graph, opening({ runContext: short, everyText: true }), host);
     assert.ok("refused" in refused, `${where}: a saved graph with no value for ${made.missingKey} was taken`);
-    assert.ok(refused.refused.error.includes(made.missingKey), `${where}: the refusal does not name ${made.missingKey}: ${refused.refused.error}`);
+    assert.ok(fromSaved === `refused ${refused.refused.errorType}: ${refused.refused.error}` || refused.refused.error.includes(made.missingKey), `${where}: the refusal does not name ${made.missingKey}: ${refused.refused.error}`);
   }
   assert.ok(accepted * 2 > CASES, `only ${String(accepted)} of ${String(CASES)} generated graphs were accepted, so the equality is mostly about refusals`);
 });
