@@ -274,6 +274,7 @@ An adapter says how its program is started and what its output means. What only 
 | What a command left in the background lives on, and a command at work does not | `cli.test.ts`, `exec.test.ts` |
 | What an agent left in its harness is ended once weef has cut it off or stopped its run, or is named, whenever a driver dies | `host.system.ts`: `a-stopped-run-is-quiet`, `always-finishes`; `left.test.ts`, `adapters/hermes/test/left.test.ts` |
 | The command of an `exec` step and the check of a gate run only when somebody allowed exactly that one | `exec.test.ts`, `cli.test.ts`, `mcp.test.ts` |
+| A check gets the variables that the yes to it names, and a later yes takes none away | `approve-env.test.ts` |
 | A run is over when nothing of it is at work | `host.system.ts`: `a-stopped-run-is-quiet`, `cli.test.ts` |
 | Never more agents at work than there are seats, and nobody waits for ever | `seats.tear.ts`, `seats.test.ts` |
 | What a step asks of its harness is done or refused | `laws.ts`, on each adapter |

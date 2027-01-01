@@ -9,7 +9,7 @@ import * as Exit from "effect/Exit";
 import * as Result from "effect/Result";
 import * as Schedule from "effect/Schedule";
 import { drive, view, type Command, type Harness, type ProbeResult, type Prompt, type Receipt, type Run, type Want } from "@weefco/weef-core";
-import { idIn } from "./approval.ts";
+import { idIn, type Allowed } from "./approval.ts";
 import { NO_FOLDER_FILES } from "./adapter.ts";
 import { capOf, readConfig } from "./config.ts";
 import { endLeft, runCheck, runCommand } from "./exec.ts";
@@ -71,12 +71,13 @@ export const harnessFor = (id: string, dir: string, store: Store): Effect.Effect
     const rules = text !== launch.prompt || step === undefined ? [] : adapter.rules?.(agentOf(key, launch), step) ?? [];
     return rules.length === 0 ? out : { ...out, text: [...rules, out.text].join("\n\n") };
   };
-  /** The doors have seen to it. A run whose document came another way starts nothing. */
-  const isAllowed = (step: string): boolean => {
+  /** The names of the variables that the command of a step is allowed. The doors have seen to it: a run whose document came another way has none. */
+  const variablesFor = (step: string): readonly string[] | undefined => {
     const run = loadRun();
     const command = run === undefined ? undefined : idIn(run.launch.graph, step);
-    return command !== undefined && store.isAllowed(command);
+    return command === undefined ? undefined : store.variablesFor(command);
   };
+  const isAllowed = (step: string): boolean => variablesFor(step) !== undefined;
   return {
     through: (isCalled) => ender?.through(isCalled) ?? Effect.void,
     load: () => {
@@ -90,7 +91,7 @@ export const harnessFor = (id: string, dir: string, store: Store): Effect.Effect
     // What a dead driver has left of its commands is of no use: one that is still wanted is run again from its start.
     rejoin: async () => { await Effect.runPromise(endLeft(realpathSync(dir))); return rounds.rejoin(); },
     probe: async ({ command, ...probe }, unwanted) => {
-      if (command === undefined) return Effect.runPromise(runCheck(dir, probe));
+      if (command === undefined) return Effect.runPromise(runCheck(dir, probe, variablesFor(probe.gate), vars));
       const exit = await Effect.runPromiseExit(runCommand({ dir, runDir: seen, isAllowed, vars }, { ...probe, command }), { signal: unwanted });
       if (Exit.isSuccess(exit)) return { ...NOTHING, command: exit.value };
       // Nobody reads what became of a command that is not wanted any more.
@@ -238,12 +239,13 @@ type Telling = Command extends infer C ? C extends Command ? Omit<C, "id"> : nev
 /** How long somebody who tells a run something waits to hear what became of it. */
 const HEARD_S = 60;
 
-/** Tells a run something and answers what became of it; the command is kept first, so it is carried out even when this process ends now. */
-export const tellRun = (id: string, telling: Telling): Effect.Effect<Receipt, Refused> => Effect.scoped(Effect.gen(function* () {
+/** Tells a run something and answers what became of it; the command is kept first, so it is carried out even when this process ends now.
+ *  `allowed` are the commands that somebody allows with it. */
+export const tellRun = (id: string, telling: Telling, allowed: readonly Allowed[] = []): Effect.Effect<Receipt, Refused> => Effect.scoped(Effect.gen(function* () {
   const dir = yield* dirOf(id);
   const store = yield* openStore(dir);
   const command = { ...telling, id: randomUUID() } as Command;
-  store.leave(command);
+  store.leave(command, allowed);
   const keep = keeper(id, dir);
   const look = Effect.gen(function* () {
     const run = yield* Effect.fromResult(store.load());

@@ -5,7 +5,7 @@ type Part = Turn["parts"][number];
 /** The last line of the stream; a killed process never wrote it. Its tokens are the whole session's so far, and `input` has those
  * in it that came out of the cache or went into it. */
 type Result = {
-  readonly exit_code: number; readonly text: string; readonly error?: string; readonly session_id: string;
+  readonly exit_code: number; readonly text: string; readonly error?: string; readonly session_id: string; readonly timestamp?: number;
   readonly tokens: { readonly input: number; readonly output?: number; readonly cache_read?: number; readonly cache_write?: number };
 };
 
@@ -73,6 +73,19 @@ export function readStream(stdout: string): Said {
 /** Hermes's own code for a turn that was stopped, by its gateway going down or by somebody's stop. */
 const INTERRUPTED = 130;
 
+/** What Hermes says when its gateway restarts or the connection to it is lost: what its own clients wait out, and no more. Any other
+ *  word of a gateway is final. */
+const GATEWAY_AWAY = /^(?:Gateway (?:draining|starting): |Gateway inaccessible: (?:invalid_control_peer|(?:incomplete|invalid)_control_response)\b|Gateway disconnected|Gateway connection|runtime_(?:draining|retired)\b)/u;
+
+/** What Hermes says to every prompt for a session whose last turn was lost with a gateway that crashed, until that turn is acknowledged. */
+const PAUSED = /^Your message was not sent\. To continue, run `hermes sessions discard (\S+) --yes`, or resume this session in an interactive chat and \/discard the paused turn there; then send it again\.$/u;
+
+/** Whether Hermes refused the prompt of this round because of a turn that it lost in the session of the round. */
+export const isPaused = ({ result }: Said): boolean => result?.exit_code === 3 && PAUSED.exec(result.error ?? "")?.[1] === result.session_id;
+
+/** How long after such a word the gateway is tried again. */
+const GATEWAY_AGAIN_MS = 30_000;
+
 /** What to do about a round whose Hermes has no login, or no key for the provider of its model. */
 const LOG_IN = "set the key of the provider in the environment, or run hermes setup";
 
@@ -110,6 +123,12 @@ export function endOf({ turns, result }: Said, complaint: string): "complete" | 
   const reason = result.error === NO_CREDENTIALS ? complaint.split("\n").find((line) => NO_PROVIDER.test(line)) : undefined;
   if (reason !== undefined) return notLoggedIn(LOG_IN, reason);
   if (result.error !== undefined && NO_PROVIDER.test(result.error)) return notLoggedIn(LOG_IN, result.error);
+  if (result.error !== undefined && (GATEWAY_AWAY.test(result.error) || isPaused({ turns, result }))) {
+    // A turn that had begun has gone with its gateway, or the gateway ends it because its client is gone; a prompt that comes before that
+    // waits behind it. The session goes on. Before that nothing was asked.
+    if (turns.length > 0) return { kind: "interrupted", detail: result.error };
+    return { kind: "model-error", detail: result.error, cause: "limit", ...(result.timestamp === undefined ? {} : { untilMs: result.timestamp + GATEWAY_AGAIN_MS }) };
+  }
   const limit = limitIn(result.error === NO_CREDENTIALS ? complaint : result.error ?? "");
   if (limit !== undefined) return limit;
   // One without a session never came to ask a model.

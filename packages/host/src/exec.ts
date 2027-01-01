@@ -9,7 +9,7 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schedule from "effect/Schedule";
 import { checkPath, type CommandEnd, type Printed, type Probe, type ProbeResult } from "@weefco/weef-core";
-import { unset, variablesOf } from "./approval.ts";
+import { ALL, unset, variablesOf } from "./approval.ts";
 import { makeDir } from "./places.ts";
 import { groupLives, holdersOf, killGroup, look, namesIn, startOf } from "./processes.ts";
 
@@ -90,7 +90,15 @@ function printedIn(file: number, keep: number): Printed {
 }
 
 /** The run a command is of: its folder, its run dir, the steps that allowed it, and the variables that say which run it is. */
-type Whose = { readonly dir: string; readonly runDir: string; readonly isAllowed: (step: string) => boolean; readonly vars: Readonly<Record<string, string>> };
+type Whose = { readonly dir: string; readonly runDir: string; readonly isAllowed: (step: string) => boolean; readonly vars: Vars };
+
+type Vars = Readonly<Record<string, string>>;
+
+/** The variables here of these names, and those that say which run it is. */
+const variablesBy = (names: readonly string[], vars: Vars): NodeJS.ProcessEnv => {
+  const here: NodeJS.ProcessEnv = { ...process.env, PATH: checkPath(process.env["PATH"]) };
+  return { ...Object.fromEntries(variablesOf(names).map((name) => [name, here[name]])), ...vars };
+};
 
 /** Runs the command of a step until it is over or its time is up; an interrupt kills the program's group and waits until it is gone. */
 export function runCommand({ dir, runDir, isAllowed, vars }: Whose, probe: Probe & Required<Pick<Probe, "command">>): Effect.Effect<CommandEnd> {
@@ -104,22 +112,36 @@ export function runCommand({ dir, runDir, isAllowed, vars }: Whose, probe: Probe
     if (missing.length > 0) return refused(`the command is to get ${missing.join(", ")}, which is not set where the run is driven`);
     const place = placeIn(runDir, cwd);
     if (place === undefined) return refused(`its cwd '${cwd.slice(runDir.length + 1)}' is no folder in the run dir`);
-    const here: NodeJS.ProcessEnv = { ...process.env, PATH: checkPath(process.env["PATH"]) };
-    return ran(dir, { ...probe, cwd: place }, { ...Object.fromEntries(variablesOf(command.env).map((name) => [name, here[name]])), ...vars }, command);
+    return ran(dir, { ...probe, cwd: place }, variablesBy(command.env, vars), command);
   });
 }
 
 /** What a record keeps of each stream of a check is its end. */
 const TAIL_CHARS = 400;
 
-/** Runs the check of a gate once, with every variable there is. */
-export function runCheck(dir: string, probe: Omit<Probe, "command">): Effect.Effect<ProbeResult> {
+/** So many names a check is told of that it did not get. */
+const NAMED = 20;
+
+/** Runs the check of a gate once, with every variable there is, or with those that the yes to it names. Then one that fails says which it did
+ *  not get: whoever reads it may look for the fault in the program. */
+export function runCheck(dir: string, probe: Omit<Probe, "command">, env: readonly string[] = [ALL], vars: Vars = {}): Effect.Effect<ProbeResult> {
   return Effect.suspend(() => {
     makeDir(probe.cwd);
-    return Effect.map(ran(dir, probe, { ...process.env, PATH: checkPath(process.env["PATH"]) }, { stdin: "", keepBytes: 8 * TAIL_CHARS }), (end): ProbeResult => {
+    const given = env.includes(ALL) ? { ...process.env, PATH: checkPath(process.env["PATH"]) } : variablesBy(env, vars);
+    const failed = (why: string, printed: string): string => {
+      // Those that the program or its output speaks of come first: they are the likely reason.
+      const spoken = new Set(`${probe.argv.join(" ")} ${printed}`.match(/\w+/gu));
+      const without = Object.keys(process.env).filter((name) => !Object.hasOwn(given, name)).sort().sort((a, b) => Number(spoken.has(b)) - Number(spoken.has(a)));
+      if (without.length === 0) return why;
+      const names = `${without.slice(0, NAMED).join(", ")}${without.length > NAMED ? ` and ${String(without.length - NAMED)} more` : ""}`;
+      return [why.trimEnd(), `it ran without ${names}: the yes to this check does not name ${without.length === 1 ? "it" : "them"}`].filter((line) => line !== "").join("\n");
+    };
+    return Effect.map(ran(dir, probe, given, { stdin: "", keepBytes: 8 * TAIL_CHARS }), (end): ProbeResult => {
       if (end.kind !== "ran") return { lastExit: null, stdoutTail: "", stderrTail: end.why };
       const [stdoutTail, stderrTail] = [end.stdout, end.stderr].map(({ head, tail = head }) => [...tail].slice(-TAIL_CHARS).join("")) as [string, string];
-      return end.timedOut ? { lastExit: null, stdoutTail, stderrTail: `check timed out after ${String(probe.timeoutS)}s`, cutOff: true } : { lastExit: end.exit < 0 ? null : end.exit, stdoutTail, stderrTail };
+      const printed = `${stdoutTail} ${stderrTail}`;
+      if (end.timedOut) return { lastExit: null, stdoutTail, stderrTail: failed(`check timed out after ${String(probe.timeoutS)}s`, printed), cutOff: true };
+      return { lastExit: end.exit < 0 ? null : end.exit, stdoutTail, stderrTail: end.exit === 0 ? stderrTail : failed(stderrTail, printed) };
     });
   });
 }

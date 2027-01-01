@@ -5,6 +5,7 @@ import type { OwnerCaps, ValidateEnv } from "./grammar/env.ts";
 import { graphCeilingRefusal, graphErrorAddress, graphErrorRow, unreadableJsonRefusal } from "./grammar/errors.ts";
 import type { GraphError, GraphWarning } from "./grammar/errors.ts";
 import { waitersOn } from "./grammar/graph-walk.ts";
+import { beadCloseErrors } from "./grammar/rules-node.ts";
 import { judge, routeNodes } from "./grammar/validate.ts";
 import { operativeEntries, referKeys, renderOperative } from "./grammar/runrefs.ts";
 import { pyList, pyRepr, type MutableJsonObject } from "./json.ts";
@@ -163,14 +164,19 @@ export function materialize(input: unknown, args: LaunchArgs, env: ValidateEnv):
     binding = filled.binding === undefined ? undefined : { kind: "map", map: filled.binding };
   }
 
-  const routed = routeNodes(concrete, env);
-  if (!routed.ok) return fail(graphInvalid(routed.errors));
-
   if (binding !== undefined) {
     const bound = bindRunContext(concrete, binding);
     if ("refusal" in bound) return fail(bound.refusal);
     concrete = bound.graph;
   }
+
+  // Filling is behind us whether or not a binding came: a bead_close ref still standing was given no value.
+  const closes = nodesOf(concrete).flatMap((n) => beadCloseErrors(n, env.serves?.bead_close === true));
+  if (closes.length > 0) return fail(graphInvalid(some(closes)));
+
+  // After filling, so a profile a run context names is judged by what it came out as.
+  const routed = routeNodes(concrete, env);
+  if (!routed.ok) return fail(graphInvalid(routed.errors));
 
   for (const refusal of [unboundArgvRefs(concrete), unservedKeys(concrete, env), reworkRefusal(concrete)]) {
     if (refusal !== null) return fail(refusal);

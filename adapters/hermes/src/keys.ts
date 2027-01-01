@@ -54,8 +54,14 @@ const closes = ({ store, id }: Bead): string =>
   `When the work is done, close the bead ${id}: \`bd -C ${store} close ${id} --actor <its assignee>\`, and read it back with \`bd -C ${store} show ${id} --json\`. `
   + "weef reads it too, and this step fails when the bead is still open. If you may not close it, say `close-pending: <why>` in your answer and claim nothing.";
 
-export const rules = ({ readOnly }: Agent, step: Readonly<Record<string, unknown>>): readonly string[] =>
-  [...(readOnly === true ? [READS_ONLY] : []), ...(step["bead_close"] === undefined ? [] : [closes(step["bead_close"] as Bead)])];
+// An agent that is cut off again is heard only in what it wrote since it was asked the last time, so the file has to follow its answer.
+const SAVES = "As soon as you have your whole answer, also save its JSON as answer.json in your working directory, and write it again whenever your answer changes. "
+  + "If you are cut off before you can reply, weef takes your answer from there.";
+
+export const rules = ({ readOnly, singleCall }: Agent, step: Readonly<Record<string, unknown>>): readonly string[] => [
+  ...(readOnly === true ? [READS_ONLY] : []), ...(step["bead_close"] === undefined ? [] : [closes(step["bead_close"] as Bead)]),
+  ...(readOnly === true || singleCall === true ? [] : [SAVES]),
+];
 
 /** The steps that may only read and that nothing would keep to that. The plugin that the Hermes of this home, or of one of
  *  its profiles, has loaded says that it keeps a `read_only` step to reads: it answers `weef-plugin`, the one command

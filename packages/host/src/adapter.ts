@@ -68,8 +68,9 @@ export type Judging = {
 };
 export type Objection = { readonly step: string; readonly why: string };
 
-/** A session of the harness, with the home it is of (`Adapter.home`) and the profile, for an agent that has one. */
-export type Session = { readonly id: string; readonly home?: string; readonly profile?: string };
+/** A session of the harness, with the home it is of (`Adapter.home`) and the profile, for an agent that has one. The owner of a run has the
+ *  chat with it that it was of when it started the run (`Talk.chatOf`). */
+export type Session = { readonly id: string; readonly home?: string; readonly profile?: string; readonly chat?: string };
 
 /** A session whose agent weef has ended. What was started in it after `beforeMs`, by the clock of `Date.now`, is somebody else's. */
 export type EndedSession = Session & { readonly beforeMs: number };
@@ -86,6 +87,9 @@ export type Talk = {
    *  other homes and profiles too, and the most urgent first. One answer for each: why it could not, and then the session comes again,
    *  or nothing. Without it, weef never asks. */
   readonly endLeft?: (sessions: readonly EndedSession[]) => Promise<readonly { readonly session: string; readonly why?: string }[]>;
+  /** The chat that a session is of now, for a harness where a chat can go on in another session, and a session in another chat. Asked when
+   *  the session starts a run: later nobody can tell whether the run is one of that chat. */
+  readonly chatOf?: (of: Session) => string | undefined;
   /** How a session of this harness asks weef for something, as the text of a prompt says it. */
   readonly callOf: CallOf;
 };
