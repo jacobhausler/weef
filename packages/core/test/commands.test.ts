@@ -776,6 +776,21 @@ test("a consolidate step killed after an edit, or while an item waits for its ba
   }
 });
 
+test("a retry of a consolidate step that was killed before it began waits for a step before it that runs again", () => {
+  const world = new World({ name: "fold", nodes: [
+    { id: "fan", type: "agent", goal: "do {item}", fanout: { goal: "do {item}", items: ["p"] } }, agent("ctx"),
+    agent("fold", { after: ["fan", "ctx"], consolidate: { from: "fan", batch: 1 } }),
+  ], result: "fold" });
+  world.amend((graph) => { goalOf(graph, "fold", "another"); });
+  world.tell({ do: "kill", step: "fold" });
+  world.end("fan#0").end("ctx#0", "dies");
+  assert.deepEqual([...steps(world.tell({ do: "retry" }))].sort(), ["ctx", "fold"]);
+  assert.deepEqual(world.atWork, ["ctx#0@2"]);
+  world.end("ctx#0@2", { rules: "count twice" });
+  assert.deepEqual(world.atWork, ["fold#1@2"]);
+  assert.match(world.sent.at(-1)?.text ?? "", /count twice/u, "the batch was asked without what the step before it says");
+});
+
 test("a consolidate step killed with one batch at work and an item that waits for the next asks no batch until a retry", () => {
   const world = new World({ name: "fold", nodes: [
     { id: "fan", type: "agent", goal: "do {item}", fanout: { goal: "do {item}", items: ["p", "q", "r", "s"], quorum_mode: "all" } },

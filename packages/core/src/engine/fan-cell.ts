@@ -212,7 +212,8 @@ export function cellOpen(wave: CellWave, fan: AgentNode, dispatched: number): vo
   const partner = [...wave.nodeById.values()].find(
     (node) => node.type === "agent" && node.consolidate !== undefined && node.consolidate.from === fan.id,
   ) as AgentNode | undefined;
-  if (partner === undefined) return;
+  // One that was killed before it began has its record, and reads its inputs if it ever starts over.
+  if (partner === undefined || wave.records.has(partner.id)) return;
   const inputs = wave.partnerInputs(partner);
   const declaredBatch = partner.consolidate?.batch;
   wave.cells.set(fan.id, {
