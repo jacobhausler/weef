@@ -772,6 +772,30 @@ test("a consolidate step that starts over does not wait for a join that can neve
   }
 });
 
+test("a consolidate step that starts over waits for a step that its `inputs` name, also when that stands before it only through one that is over or can never come", () => {
+  const fan = (more: JsonObject = {}): JsonObject => ({ id: "fan", type: "agent", goal: "do {item}", fanout: { goal: "do {item}", items: ["p", "q"] }, ...more });
+  const fold = (after: string[]): JsonObject => agent("fold", { after, inputs: ["rules.ok"], consolidate: { from: "fan", batch: 2 } });
+  for (const nodes of [
+    [agent("rules"), fan({ after: ["rules"], order_only: ["rules"] }), fold(["fan"])],
+    ...[[], ["rules"], ["mid"]].map((order_only) => [
+      agent("rules"), agent("mid"), { id: "both", type: "join", after: ["rules", "mid"], order_only, keys: { of: "rules.ok" } }, fan(), fold(["fan", "both"]),
+    ]),
+  ]) {
+    const what = JSON.stringify(nodes);
+    const world = new World({ name: "fold", nodes, result: "fold" });
+    for (let key = world.atWork[0]; key !== undefined; key = world.atWork[0]) world.end(key, ...(/^(?:rules|mid)#/u.test(key) ? ["dies"] as const : []));
+    assert.equal(world.state("fold"), "failed", what);
+    world.tell({ do: "retry" });
+    if (world.atWork.includes("mid#0@1")) world.end("mid#0@1", "dies");
+    const waitsFor = world.view.steps.flatMap((step) => step.id === "fold" && step.state === "pending" ? [step.waitsFor] : []);
+    assert.deepEqual([world.atWork, waitsFor], [["rules#0@1"], [["rules"]]], what);
+    world.end("rules#0@1", { ok: "count twice" });
+    assert.match(world.sent.at(-1)?.text ?? "", /count twice/u, what);
+    world.end("fold#1@1");
+    assert.equal(world.state("fold"), "done", what);
+  }
+});
+
 test("the view names for a consolidate step that starts over only the steps that it waits for", () => {
   const world = new World({ name: "fold", nodes: [
     { id: "fan", type: "agent", goal: "do {item}", fanout: { goal: "do {item}", items: ["p", "q"], quorum_mode: "all" } },

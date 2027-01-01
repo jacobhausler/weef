@@ -1,6 +1,6 @@
 import { waitersOn } from "../grammar/graph-walk.ts";
 import { nodeId } from "../grammar/wire.ts";
-import { MISSING, resolveRef } from "./resolve.ts";
+import { idsOf, MISSING, refNodeId, resolveRef } from "./resolve.ts";
 import type { JsonValue, Node, NodeId } from "../grammar/types.ts";
 import {
   hasRemaining, leftLiveDescendants, recordHarvest, settled, settledClean,
@@ -120,7 +120,10 @@ export function stillToCome(node: Node, nodes: readonly Node[], states: Readonly
     // Another consolidate step comes with its fan-out, whatever became of the steps beside that.
     return each.type === "agent" && each.consolidate !== undefined ? { ...each, after: [each.consolidate.from], order_only: [] } : each;
   });
-  return releaseLaw(open, then).toCome(node);
+  // What its `inputs` name may stand before it only through a step that is over, or that can never come. It is read all the same.
+  const ids = idsOf(nodes);
+  const read = "inputs" in node ? (node.inputs ?? []).map((ref) => refNodeId(ref, ids)) : [];
+  return releaseLaw(open, then).toCome({ ...node, after: [...afterDeps(node), ...read] });
 }
 
 /** A node whose `after` deps are ALL skipped is itself skipped — terminal, not a failure — except
