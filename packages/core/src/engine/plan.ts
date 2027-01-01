@@ -417,12 +417,11 @@ export function plan(
     return node.on_fail !== node.id && byId.get(node.on_fail)?.type === "agent" && !ancestorClosure(node).has(node.on_fail);
   }
 
-  /** Whether no step before a consolidate step is still to come, and none will be once `on_fail` has caught what failed. */
+  /** Whether no step before a consolidate step is still to come. A failure that `on_fail` will catch is, until it is a skip. */
   function noneToCome(node: Node): boolean {
     const then = new Map(states);
-    for (const each of nodes) if (states.get(each.id) === "failed" && isCaught(each)) then.set(each.id, "skipped");
-    pruneStates(nodes, then);
-    return then.get(node.id) === "pending" && releaseLaw(nodes, then).noneToCome(node);
+    for (const each of nodes) if (states.get(each.id) === "failed" && isCaught(each)) then.set(each.id, "pending");
+    return releaseLaw(nodes, then).noneToCome(node);
   }
 
   function onFailCatch(): boolean {

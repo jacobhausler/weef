@@ -635,6 +635,26 @@ test("a consolidate step that starts over waits for a step that a caught failure
   assert.match(world.sent.at(-1)?.text ?? "", /count twice/u, "the batch was asked without what the step before it says");
 });
 
+test("a consolidate step that starts over begins once `on_fail` has caught a failure before it, as any other step does", () => {
+  for (const on_fail of ["skip", "fixer"]) for (const reads of ["ctx", "behind"]) {
+    const needs = { after: ["fan", reads], inputs: [`${reads}.rules`] };
+    const world = new World({ name: "fold", nodes: [
+      { id: "fan", type: "agent", goal: "do {item}", fanout: { goal: "do {item}", items: ["p", "q"], quorum_mode: "all" } },
+      agent("up"), agent("ctx", { after: ["up"], on_fail }), agent("fixer", { after: ["ctx"] }), agent("behind", { after: ["ctx"] }), agent("slow"),
+      agent("fold", { ...needs, consolidate: { from: "fan", batch: 2 } }), agent("plain", needs),
+    ], result: "fold" });
+    world.end("fan#0").end("fan#1").end("up#0", "dies").end("slow#0", "dies");
+    assert.equal(world.record("fold")["error"], "no item was taken in: its inputs could not be read");
+    assert.deepEqual([...steps(world.tell({ do: "retry" }))].sort(), ["fold", "slow", "up"]);
+    world.end("up#0@1").end("ctx#0@1", "dies");
+    assert.deepEqual([world.atWork, world.state("fold")], [["slow#0@1"], "pending"], `${on_fail}, ${reads}`);
+    world.end("slow#0@1");
+    assert.deepEqual([...world.atWork].sort(), [...(on_fail === "fixer" ? ["fixer#0@1"] : []), "fold#1@1", "plain#0@1"], `${on_fail}, ${reads}`);
+    for (const key of world.atWork) world.end(key);
+    assert.deepEqual([world.state("ctx"), world.state("fold"), world.view.state === "over" && world.view.verdict], ["skipped", "done", "done"]);
+  }
+});
+
 /** What a fan-out promises, and what becomes of that once it is over. Some of its items have no answer: the quorum or the budget was there first. */
 const ENDED: readonly { readonly what: string; readonly fan: JsonObject; readonly budget?: number; readonly since: (world: World) => void }[] = [
   { what: "a file it left that a later step has moved", fan: { effects: [{ file: "out/parts.md" }] }, since: ({ files }) => { delete files["out/parts.md"]; } },
