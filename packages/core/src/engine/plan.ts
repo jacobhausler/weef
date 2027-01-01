@@ -4,8 +4,8 @@ import { nonEmpty } from "../grammar/parse.ts";
 import { evalWhen } from "../grammar/when.ts";
 import { isJsonObject } from "../json.ts";
 import { denial, refusalRecord, type BudgetDenial, type Metered } from "./budget.ts";
-import { cellDrained, cellTally, type Cell } from "./fan-cell.ts";
-import { fanoutAgentItems, fanoutEmptyAborts, fanoutPlan, type AgentItem, type FanoutItem, type FanoutPlan, type FanoutResolution } from "./fanout.ts";
+import { cellDrained, cellRecord, type Cell } from "./fan-cell.ts";
+import { closedRows, fanoutAgentItems, fanoutEmptyAborts, fanoutPlan, type AgentItem, type FanoutItem, type FanoutPlan, type FanoutResolution } from "./fanout.ts";
 import { defStamp, stampOf, wireStamps, type WireNodes } from "./fingerprint.ts";
 import { buildInputs, inputsBlock, INPUTS_CAP, type Inputs } from "./inputs.ts";
 import { receipted, unreceiptedNodes, type Proof } from "./declared-effects.ts";
@@ -351,11 +351,9 @@ export function plan(
         return true;
       }
       if (!served(sourceState)) continue;
-      if (live.has(node.id) || cell === undefined || !cellDrained(cell)) continue;
-      const record: NodeRecord = {
-        status: "done", output: cellTally(cell), ...stampOf(efpOf(node.id)),
-      };
-      commit(node, record);
+      const sourceRecord = visible.get(source);
+      if (live.has(node.id) || cell === undefined || !cellDrained(cell) || sourceRecord === undefined) continue;
+      commit(node, cellRecord(cell, stampOf(efpOf(node.id)), closedRows(sourceRecord)));
       return true;
     }
     return false;
@@ -425,11 +423,14 @@ export function plan(
       }
       if (!isCaught(node)) continue;
       // A fan-out's rows belong to the fan-out, not to the death: the step behind still reads what its workers answered.
+      // A consolidate step's tally is the same: the catch keeps it beside the error it names.
       const died = dying?.output;
-      const rows = fans.has(node.id) && isJsonObject(died)
-        ? ["all_results", "failed_items", "cancelled_items"].flatMap((key) => died[key] === undefined ? [] : [[key, died[key] as JsonValue] as const])
-        : [];
-      const kept: JsonObject = Object.fromEntries(rows);
+      const keptKeys = fans.has(node.id)
+        ? ["all_results", "failed_items", "cancelled_items"]
+        : node.consolidate !== undefined && isJsonObject(died) && Array.isArray(died["batches"]) ? Object.keys(died) : [];
+      const kept: JsonObject = isJsonObject(died)
+        ? Object.fromEntries(keptKeys.flatMap((key) => died[key] === undefined ? [] : [[key, died[key] as JsonValue] as const]))
+        : {};
       const output: JsonValue = {
         skipped: "on_fail",
         ...kept,

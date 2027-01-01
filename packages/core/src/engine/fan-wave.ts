@@ -6,7 +6,7 @@ import {
 import type { Inputs } from "./inputs.ts";
 import type { Action } from "./plan.ts";
 import { liveItems, putRow, rowsOf, type LiveChild, type LiveItem, type WaveState } from "./run-state.ts";
-import type { NodeRecord, RecordStamp, Settled } from "./state.ts";
+import { served, type NodeRecord, type RecordStamp, type Settled } from "./state.ts";
 import { secondsToMs } from "./time.ts";
 import type { AgentNode, JsonValue, Node, NodeId } from "../grammar/types.ts";
 
@@ -150,8 +150,10 @@ export function startStep(wave: WaveState, ctx: FanWaveCtx, action: Extract<Acti
   }
   if (liveItems(wave, id).length > 0 || nextItems(wave, ctx, id, plan).length > 0) return undefined;
 
-  startBatches(ctx, cellFlush(cellWave(wave, ctx), id));
   const record = fanoutRecord(plan, ctx.stamp(id), rowsOf(wave, id));
+  // A cell that opens anew, for an edited consolidate step, has not seen the rows that stand.
+  if (served(record.status)) startBatches(ctx, cellFold(cellWave(wave, ctx)));
+  startBatches(ctx, cellFlush(cellWave(wave, ctx), id));
   wave.rows.delete(id);
   wave.plans.delete(id);
   wave.drain.delete(id);

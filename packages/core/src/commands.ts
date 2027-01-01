@@ -226,7 +226,9 @@ function goingOn({ ended: _ended, endedAtMs: _at, ledger: _ledger, ...run }: Run
   const stale = (key: string): boolean => again.some((id) => {
     if (key === id) return true;
     const index = key.startsWith(`${id}#`) ? key.slice(id.length + 1) : undefined;
-    return index !== undefined && run.children[key] === undefined && run.wave.rows[id]?.[index] === undefined;
+    if (index === undefined || run.children[key] !== undefined || run.wave.rows[id]?.[index] !== undefined) return false;
+    // A batch its cell kept is still the step's answer, so its times stay as a kept fan row's do.
+    return !Object.values(run.wave.cells).some((cell) => cell?.partner === id && cell.finals.some(({ batch }) => String(batch) === index));
   });
   return {
     ...run, held: false, wakeAtMs: nowMs, revision: (run.revision ?? 0) + 1,

@@ -1,6 +1,6 @@
 import { AUTO_INPUTS_CAP, capCodePoints, truncationMarkers, type Inputs } from "./inputs.ts";
-import { cancelledItemRow, itemClass, itemMs, itemOutput, itemStatus, type FanoutItem } from "./fanout.ts";
-import { served, servedOf, wireName, type ErrorClass, type NodeStatus, type Settled } from "./state.ts";
+import { cancelledItemRow, itemClass, itemMs, itemOutput, itemStatus, type FanoutItem, type FanoutRow } from "./fanout.ts";
+import { served, servedOf, wireName, type ErrorClass, type NodeRecord, type NodeStatus, type RecordStamp, type Settled } from "./state.ts";
 import type { AgentNode, JsonObject, JsonValue, Node, NodeId } from "../grammar/types.ts";
 
 // A succeeded row carries `error_class: null`, not an absent key: the published trace sees the null.
@@ -25,7 +25,10 @@ function claimedConsolidated(output: JsonValue | undefined): number | undefined 
   return typeof claim === "number" && Number.isInteger(claim) && claim >= 0 ? claim : undefined;
 }
 
-export function cellTally(cell: Cell): JsonObject {
+/** The record a consolidate step commits when its cell drained: every item no batch took in is named in `missing`.
+ *  An item with no answer of its own does not change the status. An answer that existed and was lost makes the step
+ *  `failed` when no batch took any in, or `partial` when some batches took theirs in. */
+export function cellRecord(cell: Cell, stamp: RecordStamp, rows: readonly FanoutRow[]): NodeRecord {
   const { dispatched, finals, inflight, pending: pendingBatch } = cell;
   const covered = new Set<number>();
   const batches: JsonValue[] = [];
@@ -50,9 +53,10 @@ export function cellTally(cell: Cell): JsonObject {
   for (let index = 0; index < dispatched; index += 1) {
     if (!covered.has(index)) missing.push(index);
   }
-  return {
+  const taken = dispatched - missing.length;
+  const output: JsonObject = {
     dispatched,
-    consolidated: dispatched - missing.length,
+    consolidated: taken,
     missing,
     open_inflight: inflight,
     pending_batch: [...pendingBatch],
@@ -60,6 +64,16 @@ export function cellTally(cell: Cell): JsonObject {
     verdict: missing.length === 0 && inflight === 0 && pendingBatch.length === 0
       ? "consolidated"
       : "consolidated_partial",
+  };
+  const lost = missing.filter((index) => served(rows[index]?.status));
+  if (lost.length === 0) return { status: "done", output, ...stamp };
+  if (taken > 0) return { status: "partial", output, remaining: [...missing], ...stamp };
+  const said = [...finals].sort((a, b) => a.batch - b.batch)
+    .map((row) => `batch ${String(row.batch)} ${row.status}${row.error_class === undefined || row.error_class === null ? "" : ` (${row.error_class})`}`)
+    .join(", ");
+  return {
+    status: "failed", output, ...stamp, errorClass: "precondition",
+    error: `no item was taken in: ${said === "" ? "no batch finished" : said}`,
   };
 }
 

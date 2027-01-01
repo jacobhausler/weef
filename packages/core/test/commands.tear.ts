@@ -198,6 +198,7 @@ class Owner {
   /** How the run ends when from here every agent answers, and its owner does no more than take it up again. */
   closes(): string {
     const rest = Object.assign(Object.create(Owner.prototype) as Owner, structuredClone({ ...this }));
+    let stuck = "";
     for (let wakes = 0; wakes < 80; wakes += 1) {
       for (const id of rest.running()) rest.end(id, false);
       for (const id of rest.commanding()) rest.exit(id, 0);
@@ -205,7 +206,12 @@ class Owner {
       if (rest.broken.length > 0) return rest.broken.join("; ");
       const { result } = want(rest.run());
       if (result?.verdict === "done") return rest.answered();
-      if (result?.verdict === "failed") rest.tell("retry");
+      if (result?.verdict === "failed") {
+        // A retry leaves the batches that died: to have them again, an owner edits the consolidate step.
+        const state = JSON.stringify(rest.run().wave.records);
+        rest.tell(state === stuck ? `edit ${FOLD}` : "retry");
+        stuck = state;
+      }
       if (result?.verdict === "stopped") rest.tell("amend");
     }
     return "never done";

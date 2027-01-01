@@ -202,12 +202,14 @@ function settled(wave: WaveState, gone: readonly NodeId[]): WaveState {
   return gone.some((id) => closerText(abortedBy(id)) === aborted) ? rest : wave;
 }
 
-/** A consolidate step that goes on: a batch that did not answer, and is not at work, gives its items back. */
+/** A consolidate step that goes on: a batch that did not answer, and is not at work, gives its items back. A closed,
+ *  served source keeps the batches it had, dead ones included, because its answers will not be asked again. */
 function idle(wave: WaveState, cell: Cell): Cell {
   const running = new Set([...wave.live.values()].flatMap((child) => child.kind === "batch" && child.node.id === cell.partner ? [child.index] : []));
-  const finals = cell.finals.filter(({ status }) => served(status));
-  for (const { status, spend = 0, attempts = 0 } of cell.finals) if (!served(status)) add(wave, cell.partner, { spend, attempts });
-  const kept = new Set([...running, ...finals.map(({ batch }) => batch)]);
+  const finals = served(wave.records.get(cell.fan)?.status) ? cell.finals : cell.finals.filter(({ status }) => served(status));
+  const keptFinal = new Set(finals.map(({ batch }) => batch));
+  for (const { batch, spend = 0, attempts = 0 } of cell.finals) if (!keptFinal.has(batch)) add(wave, cell.partner, { spend, attempts });
+  const kept = new Set([...running, ...keptFinal]);
   return { ...cell, finals, planned: cell.planned.filter(({ batch }) => kept.has(batch)), pending: running.size > 0 ? cell.pending : [], inflight: running.size };
 }
 

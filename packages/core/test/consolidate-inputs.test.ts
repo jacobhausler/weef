@@ -27,7 +27,7 @@ test("a consolidate step that lists its fan-out under inputs is warned, with the
   assert.equal(rows.length, 1, JSON.stringify(rows));
   assert.equal(rows[0]?.node, "sum");
   const msg = rows[0]?.msg ?? "";
-  for (const said of ["'sum'", "'w'", "inputs", "consolidated_partial", "leave 'w' out of inputs"]) {
+  for (const said of ["'sum'", "'w'", "inputs", "nothing taken in", "leave 'w' out of inputs"]) {
     assert.ok(msg.includes(said), `${said} missing from: ${msg}`);
   }
 });
@@ -49,7 +49,7 @@ test("inputs from before the fan-out, and one beside it the door cannot place, a
   assert.deepEqual(inputWarns([fan, beside, sum({ after: ["w", "p"], inputs: ["p"] })]), []);
 });
 
-test("the warned graph runs every batch missing; the cured graph consolidates every item", () => {
+test("the warned graph fails the consolidate step with no batch finished; the cured graph consolidates every item", () => {
   const run = (extra: JsonObject) => {
     const { graph, wire } = typedGraph({ name: "c2", nodes: [fan, sum(extra)], result: "sum" });
     const { trace } = simulate({
@@ -60,15 +60,17 @@ test("the warned graph runs every batch missing; the cured graph consolidates ev
       },
     });
     const rows = trace["nodes"] as Record<string, JsonObject>;
-    return { verdict: trace["verdict"], output: rows["sum"]?.["output"] as JsonObject };
+    const step = rows["sum"] ?? {};
+    return { verdict: trace["verdict"], status: step["status"], errorClass: step["error_class"], error: step["error"], output: step["output"] as JsonObject };
   };
   const broken = run({ inputs: ["w"] });
-  assert.equal(broken.verdict, "done");
+  assert.deepEqual([broken.verdict, broken.status, broken.errorClass, broken.error],
+    ["failed", "failed", "precondition", "no item was taken in: no batch finished"]);
   assert.deepEqual(
     [broken.output["batches"], broken.output["consolidated"], broken.output["missing"], broken.output["verdict"]],
     [[], 0, [0, 1], "consolidated_partial"],
   );
   const cured = run({});
-  assert.equal(cured.verdict, "done");
+  assert.deepEqual([cured.verdict, cured.status], ["done", "done"]);
   assert.deepEqual([cured.output["consolidated"], cured.output["missing"], cured.output["verdict"]], [2, [], "consolidated"]);
 });

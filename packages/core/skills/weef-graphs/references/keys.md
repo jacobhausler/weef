@@ -68,7 +68,7 @@ A `join` takes `after_partial` and `order_only` too; see `## Joins and echoes`.
 | `on_fail` | `skip`, `abort`, or the id of an agent to go on with. `abort` starts nothing more once nothing else is running |
 | `harvest_policy` | `validate`: a whole answer counts as done though the agent died after it. `strict` (default): it is `partial` |
 | `fanout` | one agent per item. See below |
-| `consolidate` | `{"from": "<fan-out>", "batch": 1}`: `from` names the fan-out, `batch` says how many items at a time; runs this agent on the items as they finish. One such node per fan-out. Leave the fan-out out of `inputs`: the batches get its items anyway |
+| `consolidate` | `{"from": "<fan-out>", "batch": 1}`: `from` names the fan-out, `batch` says how many items at a time; runs this agent on the items as they finish. One such node per fan-out. Leave the fan-out out of `inputs`: the batches get its items anyway. When the fan-out is served, the tally is made before `on_fail` and effect checks: it is `done` when every answer was taken in, `partial` when a batch died with some, `failed` when none was; an item without an answer is only named in `missing` |
 | `effects` | files it must leave, or its node fails: `[{"file": "work/<id>/report.md", "min_bytes": 100}]`. `file` is the path from the run folder, and an agent works in `work/<id>`; `min_bytes` is its least size, and `sha256` asks for that very content. At most 8 rows. An effect elsewhere names `target` and `expected-readback`. A `{run.KEY}` here is neither filled in nor refused |
 | `publishes` | `true`: refuses to run unless a node with `suite_proof` before it is done |
 | `tier`, `resume_hint` | notes. Without effect in weef |

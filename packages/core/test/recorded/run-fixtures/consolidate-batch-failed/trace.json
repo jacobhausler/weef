@@ -33,6 +33,8 @@
    "type": "agent"
   },
   "tal": {
+   "error": "no item was taken in: batch 1 failed (unknown)",
+   "error_class": "precondition",
    "output": {
     "batches": [
      {
@@ -55,7 +57,7 @@
     "pending_batch": [],
     "verdict": "consolidated_partial"
    },
-   "status": "done",
+   "status": "failed",
    "type": "agent"
   }
  },
@@ -83,9 +85,9 @@
    "pending_batch": [],
    "verdict": "consolidated_partial"
   },
-  "status": "done"
+  "status": "failed"
  },
- "runner_exit": "done",
+ "runner_exit": "blocked by failed tal",
  "skipped": [],
- "verdict": "done"
+ "verdict": "failed"
 }

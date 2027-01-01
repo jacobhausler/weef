@@ -156,9 +156,10 @@ Core is handed everything it needs: the stored run, what the adapter saw, and th
 | The time limit of an agent counts from when its prompt went out, however long the driver took to send it | `attempt.ts`, `drive.ts` | `drive.test.ts`, tear: `full-wall` |
 | A step that declares files is not done until they are proven | `declared-effects.ts` | `run-rules.test.ts`, `declared-effects.test.ts` |
 | A graph uses only the harness keys that the harness says it serves, and a step whose promise the harness finds unkept has failed | `launch.ts`, `declared-effects.ts` | `harness-keys.test.ts` |
+| When its fan-out is served, a consolidate step's status at tally time, before `on_fail` and effect checks, says whether an answer that existed was lost: `done` when none was (an item with no answer of its own is only named in `missing`), `failed` when answers existed and no batch took any in, `partial` when a batch died with some of them | `fan-cell.ts` | `consolidate-outcome.test.ts`, `prop-consolidate-status.test.ts` |
 | A run finishes on the settings it started with | `run-state.ts` | `attempt-laws.test.ts` |
 | The view agrees with the run at every store, and a notice keeps its id | `view.ts` | `view.test.ts` |
-| A command is carried out once, and a run that was stopped, killed, retried or amended ends as a clean run of its last graph | `commands.ts`, `again.ts` | `commands.test.ts`, tear: `told-once-and-kept`, `can-still-be-done` |
+| A command is carried out once, and a run that was stopped, killed, retried or amended ends as a clean run of its last graph, except for what batches of a consolidate step lost, which are asked again when that step is edited | `commands.ts`, `again.ts` | `commands.test.ts`, tear: `told-once-and-kept`, `can-still-be-done` |
 | The command of an `exec` step is ended as soon as nobody wants it, and never runs beside an earlier start of it | `run.ts`, `drive.ts` | `exec.test.ts`, tear: `told-once-and-kept` |
 
 | Adapter's rule | Test that catches a break |

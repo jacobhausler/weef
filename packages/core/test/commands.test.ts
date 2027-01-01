@@ -383,6 +383,97 @@ test("a budget counts the batches of a consolidate step whose fan-out an amendme
   assert.equal(world.record("next")["errorClass"], "budget_exhausted");
 });
 
+test("a killed consolidate step names its killed batches, not unreadable inputs", () => {
+  const world = new World({ name: "fold", nodes: [
+    { id: "fan", type: "agent", goal: "do {item}", fanout: { goal: "do {item}", items: ["p", "q"] } },
+    agent("fold", { after: ["fan"], consolidate: { from: "fan", batch: 1 } }),
+  ], result: "fold" });
+  world.end("fan#0", { ok: 0 }).end("fan#1", { ok: 1 });
+  assert.deepEqual(world.atWork, ["fold#1", "fold#2"]);
+  world.tell({ do: "kill", step: "fold" });
+  const record = world.record("fold");
+  assert.deepEqual([world.state("fold"), record["errorClass"], record["error"]],
+    ["failed", "precondition", "no item was taken in: batch 1 failed (killed), batch 2 failed (killed)"]);
+  assert.deepEqual([(record["output"] as JsonObject)["consolidated"], (record["output"] as JsonObject)["missing"]], [0, [0, 1]]);
+});
+
+test("a retry keeps the dead batches of a served fan-out in the consolidate step's tally", () => {
+  const world = new World({ name: "fold", nodes: [
+    { id: "fan", type: "agent", goal: "do {item}", fanout: { goal: "do {item}", items: ["p", "q", "r", "s"] } },
+    agent("fold", { after: ["fan"], consolidate: { from: "fan", batch: 2 } }),
+    agent("side"),
+  ], result: "side" });
+  world.end("fan#0", { ok: 0 }).end("fan#1", { ok: 1 }).end("fan#2", { ok: 2 }).end("fan#3", { ok: 3 });
+  world.end("fold#1", "dies", 30).end("fold#2", "dies", 30).end("side#0", "dies");
+  assert.equal(world.view.state === "over" && world.view.verdict, "failed");
+  world.tell({ do: "retry" });
+  assert.equal(world.view.spend, 60);
+  assert.deepEqual(world.atWork, ["side#0@1"]);
+  const record = world.record("fold");
+  const out = (record["output"] ?? {}) as JsonObject;
+  assert.deepEqual([record["status"], out["consolidated"], out["missing"]], ["failed", 0, [0, 1, 2, 3]]);
+  assert.deepEqual((out["batches"] as readonly JsonObject[]).map((row) => [row["batch"], row["status"]]), [[1, "failed"], [2, "failed"]]);
+  assert.equal(world.sent.filter(({ key }) => key.startsWith("fold#")).length, 2, "a dead batch started again");
+  assert.match(String(record["error"]), /batch 1 failed .*batch 2 failed/u);
+});
+
+test("a kept batch of a served fan-out keeps its times across a retry that starts only the sibling", () => {
+  const world = new World({ name: "fold", nodes: [
+    { id: "fan", type: "agent", goal: "do {item}", fanout: { goal: "do {item}", items: ["p", "q"], quorum_mode: "all" } },
+    agent("fold", { after: ["fan"], consolidate: { from: "fan", batch: 2 } }),
+    agent("side"),
+  ], result: "side" });
+  world.amend(() => {});
+  world.end("fan#0", { ok: 0 }).end("fan#1", { ok: 1 });
+  const foldKey = world.atWork.find((key) => key.startsWith("fold#")) ?? "";
+  const sideKey = world.atWork.find((key) => key.startsWith("side#")) ?? "";
+  world.end(foldKey, "dies").end(sideKey, "dies");
+  assert.equal(world.view.state === "over" && world.view.verdict, "failed");
+  world.tell({ do: "retry" });
+  assert.deepEqual(world.atWork, ["side#0@2"]);
+  const step = world.view.steps.find(({ id }) => id === "fold");
+  const item = (step?.items?.[0] ?? {}) as Readonly<Record<string, unknown>>;
+  assert.deepEqual([item["key"], item["state"], typeof item["startedAtMs"], typeof item["endedAtMs"]], ["fold#1@1", "failed", "number", "number"]);
+});
+
+test("a stopped batch leaves no pending item and says no batch finished", () => {
+  const world = new World({ name: "fold", nodes: [
+    { id: "fan", type: "agent", goal: "do {item}", fanout: { goal: "do {item}", items: ["p", "q"], quorum_mode: "all" } },
+    agent("fold", { after: ["fan"], consolidate: { from: "fan", batch: 2 } }),
+  ], result: "fold" });
+  world.end("fan#0", { ok: 0 }).end("fan#1", { ok: 1 });
+  assert.deepEqual(world.atWork, ["fold#1"]);
+  world.tell({ do: "stop" });
+  world.amend(() => {});
+  const step = world.view.steps.find(({ id }) => id === "fold");
+  assert.equal((step?.items ?? []).length, 0, "a batch that never finished is not in the view");
+  const record = world.record("fold");
+  assert.deepEqual([world.state("fold"), record["errorClass"], record["error"]],
+    ["failed", "precondition", "no item was taken in: no batch finished"]);
+});
+
+test("an edited consolidate step is asked to fold the answers that its fan-out has", () => {
+  const world = new World({ name: "fold", nodes: [
+    { id: "fan", type: "agent", goal: "do {item}", fanout: { goal: "do {item}", items: ["p", "q"] } },
+    agent("tally", { after: ["fan"], consolidate: { from: "fan", batch: 1 } }),
+  ], result: "tally" });
+  world.end("fan#0", { ok: 0 }).end("fan#1", { ok: 1 }).end("tally#1").end("tally#2", "dies");
+  world.amend((graph) => { goalOf(graph, "tally", "another way"); }, ["tally"]);
+  assert.deepEqual(world.atWork, ["tally#1@1", "tally#2@1"]);
+  world.end("tally#1@1").end("tally#2@1");
+  assert.deepEqual([world.state("tally"), (world.record("tally")["output"] as JsonObject)["consolidated"]], ["done", 2]);
+});
+
+test("an edited consolidate step asks nobody when its fan-out has failed", () => {
+  const world = new World({ name: "fold", nodes: [
+    { id: "fan", type: "agent", goal: "do {item}", fanout: { goal: "do {item}", items: ["p", "q"], quorum: 2 }, on_fail: "skip" },
+    agent("tally", { after: ["fan"], consolidate: { from: "fan", batch: 1 } }),
+  ], result: "tally" });
+  world.end("fan#0", { ok: 0 }).end("tally#1").end("fan#1", "dies");
+  world.amend((graph) => { goalOf(graph, "tally", "another way"); }, ["tally", "fan"]);
+  assert.deepEqual([world.atWork, world.state("tally")], [[], "failed"]);
+});
+
 test("a budget counts the items of a fan-out whose consolidate step alone starts over", () => {
   const world = new World({ name: "fold", nodes: [
     { id: "fan", type: "agent", goal: "do {item}", fanout: { goal: "do {item}", items: ["p", "q"] } },

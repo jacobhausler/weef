@@ -12,7 +12,8 @@ when it was recorded, unless it is named below. The recordings are played back a
   `branch-prune-pass` and `when-gate-hold` carry the `verdict` and `runner_exit` that
   hermes-workflows v2.9.4 records, since 1.4.11 has no skip ledger; the rest of both
   files is the older recording. `harvest-policy-validate` and `harvest-policy-unfinished` are
-  v2.9.4's whole.
+  v2.9.4's whole. `consolidate-batch-failed` carries weef's answer, which `docs/DIFFERENCES.md`
+  describes: a consolidate step whose batches took nothing in fails.
 - `mutations/` — the validator mutation corpus, replayed by `packages/core/test/validate-probes.test.ts`. See `mutations/README.md`.
 - `oracle/` — what the reference's own pure helpers answered, replayed by `packages/core/test/oracle.test.ts`
   and `packages/core/test/partial-law.test.ts`.
