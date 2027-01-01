@@ -260,6 +260,18 @@ test("an amendment takes a stopped run up beside a dirty repository of a step th
   await at.weef("wait", run);
 });
 
+test("status has the words of the provider that ended a batch of a consolidate step, and --detail has them for each batch", async () => {
+  const [first, second] = ["error code: 400 - this model takes no images", "error code: 400 - the prompt is too long"];
+  const at = box({ "fold#1": { refused: first }, "fold#2": { refused: second }, "*": { says: { ok: true } } });
+  const run = await at.start([
+    agent("fan", { fanout: { goal: "do {item}", items: ["p", "q"], quorum_mode: "all" } }), agent("fold", { after: ["fan"], consolidate: { from: "fan", batch: 1 } }),
+  ]);
+  const { status, steps } = (await at.weef("wait", run)).out;
+  assert.deepEqual([status, steps.fold.error], ["failed", `no item was taken in: batch 1 failed (provider_400): model error: ${first}; batch 2 failed (provider_400): model error: ${second}`]);
+  const { view } = (await at.weef("status", run, "--detail")).out;
+  assert.deepEqual(view.steps.find(({ id }: any) => id === "fold").items.map(({ error }: any) => error), [`model error: ${first}`, `model error: ${second}`]);
+});
+
 test("a retry wants the repository of a consolidate step clean when it asks that step for what it lost, and only then", async () => {
   const no = { says: { node_outcome: "failure" } };
   for (const blocks of [true, false]) {
