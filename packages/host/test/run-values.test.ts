@@ -80,7 +80,7 @@ test("a graph file that includes a saved graph fills the saved steps only, and i
   const both = at.file("both.json", {
     name: "both",
     params: { x: { kind: "pin" } },
-    include: [{ as: "sub", use: "sub" }],
+    include: [{ as: "sub", use: "sub" }, { as: "too", use: "sub" }],
     nodes: [{ id: "own", type: "echo", output: "own {run.x}" }],
   });
   const run = await at.ok("run", both, "--values", '{"x":"v"}');
@@ -88,6 +88,7 @@ test("a graph file that includes a saved graph fills the saved steps only, and i
   assert.equal(stepOf(view, "own")?.["output"], "own {run.x}");
   assert.equal(stepOf(view, "sub__e")?.["output"], "said v");
   assert.equal(stepOf(view, "sub__f")?.["output"], "again v");
+  assert.equal(stepOf(view, "too__e")?.["output"], "said v");
   // Nobody is asked for a value of a text that stays as it is.
   const literal = at.file("literal.json", { name: "literal", include: [{ as: "sub", use: "sub", seeds: { x: "v" } }], nodes: [{ id: "own", type: "echo", output: "write {run.y} into a goal" }] });
   await at.ok("run", literal, "--dry-run");
