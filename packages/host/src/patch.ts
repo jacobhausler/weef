@@ -3,6 +3,14 @@ import type { Run } from "@weefco/weef-core";
 import { isObject, type Json } from "./json.ts";
 import { Refused } from "./refused.ts";
 
+/** The graph of a run, to be changed or saved. Its texts have their values, so its contract no longer requires any; the defaults stay
+ *  for a text that is still to come. */
+export function graphOf({ launch: { graph } }: Run): Json {
+  const { run_context: contract, ...rest } = graph as Json;
+  const defaults = isObject(contract) ? contract["defaults"] : undefined;
+  return defaults === undefined ? rest : { ...rest, run_context: { defaults } };
+}
+
 export function patched(run: Run, patch: unknown): Result.Result<Json, Refused> {
   if (!isObject(patch)) return Result.fail(new Refused("a patch is an object"));
   const strange = Object.keys(patch).filter((key) => key !== "nodes" && key !== "name");
@@ -11,7 +19,7 @@ export function patched(run: Run, patch: unknown): Result.Result<Json, Refused> 
   if (!isObject(nodes) || (Object.keys(nodes).length === 0 && name === undefined)) {
     return Result.fail(new Refused("a patch names a step and its changed fields, or another name"));
   }
-  const graph = structuredClone(run.launch.graph) as Json & { readonly nodes: readonly Json[] };
+  const graph = structuredClone(graphOf(run)) as Json & { readonly nodes: readonly Json[] };
   const unknown = Object.keys(nodes).filter((id) => !graph.nodes.some((node) => node["id"] === id));
   if (unknown.length > 0) {
     return Result.fail(new Refused(`the graph has no step ${unknown.join(", ")}: a patch edits steps, and a whole graph puts them in`));

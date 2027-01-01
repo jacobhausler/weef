@@ -63,7 +63,7 @@ A round that is `complete` has to have a session, because a correction does not 
 | `interrupted`, exit above 128, or a process that is gone | `crashed` | asked again at once | the same | the same |
 
 - A round that is `crashed` is asked again up to 3 times, while its time limit lasts.
-- `limit` is for a harness that says itself that it asks nothing until a limit is over, and not for a provider's 429. Where the step would fail, it waits until `untilMs`, or about five minutes when that is missing or has passed, and is asked again, as often as its `timeout` leaves room for. It fails at once when the next wait would outlast that, and with `retry.transient: 0` it never waits.
+- `limit` is for a harness that says itself that it can ask nothing now, because its login is at a limit or its own server restarts, and not for a provider's 429. Where the step would fail, it waits until `untilMs`, or about five minutes when that is missing or has passed, and is asked again, as often as its `timeout` leaves room for. It fails at once when the next wait would outlast that, and with `retry.transient: 0` it never waits.
 - When no try is left, a valid answer in what the agent said, or in the `answer.json` it wrote in its work dir, makes the step `partial` instead of `failed`.
 - A harness that fails with exit 0 needs an `end`, or its error is read as an answer.
 
