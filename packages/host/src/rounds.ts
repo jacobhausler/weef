@@ -49,6 +49,8 @@ type Rounds = {
   readonly send: (prompt: Prompt) => Running;
   /** Every round a process was started for, by prompt id. */
   readonly rejoin: () => Record<string, Running>;
+  /** Whether the next prompt of a key goes on in a session: an earlier round of it had a reply in one. */
+  readonly resumes: (key: string) => boolean;
   /** Whether a prompt begins a new conversation: none of the earlier prompts of its key had a reply in a session. */
   readonly isNew: (prompt: Prompt) => boolean;
   readonly dirOf: (promptId: string) => string;
@@ -206,14 +208,21 @@ export function roundsIn(root: string, adapter: Adapter, args: readonly string[]
     return { sentAtMs, ended, said: () => conversation(prompt.id), end: async () => { await Effect.runPromise(end(prompt.id)); await ended; } };
   };
 
-  /** The session that a prompt goes on in: the last that an earlier prompt of its key had a reply in, none if it begins a new conversation.
-   *  Harnesses name a session at once and keep it from the first reply on, so one without a reply is refused each time that it is taken up. */
+  /** The session of a round that had a reply: harnesses name one at once and keep it from the first reply on, so one without a reply is
+   *  refused each time that it is taken up. */
+  const sessionOf = (id: string): string | undefined => {
+    const { session, turns } = heard(id);
+    return session !== undefined && turns.some(({ role }) => role === "assistant") ? session : undefined;
+  };
+  const resumes = (key: string): boolean => sent().some((one) => one.key === key && sessionOf(one.id) !== undefined);
+  /** The session that a prompt goes on in: the last one of an earlier prompt of its key, none if it begins a new conversation. */
   const sessionFor = (prompt: Prompt): string | undefined => sent()
-    .filter((one) => one.key === prompt.key && one.id !== prompt.id).map(({ id }) => heard(id))
-    .findLast(({ session, turns }) => session !== undefined && turns.some(({ role }) => role === "assistant"))?.session;
+    .filter((one) => one.key === prompt.key && one.id !== prompt.id).map(({ id }) => sessionOf(id))
+    .findLast((session) => session !== undefined);
 
   return {
     dirOf: (id) => roundIn(root, id),
+    resumes,
     isNew: (prompt) => sessionFor(prompt) === undefined,
     send: (prompt) => {
       const dir = roundIn(root, prompt.id);
