@@ -1,9 +1,9 @@
 // A consolidate step over a random order of commands, behind a fan-out that may lose items, files, its repository and its
 // budget, and before steps that take what there is. What the run spent is what it was asked for, no answer is folded twice
 // unless a whole retry or an edit asks for it, no command changes the record of a step that it does not name, no answer stands
-// for another item than its own, the view says what the step waits for, a failure that is caught never costs it the answers that
-// it waited to fold, and a run whose provider is back ends without an edit, but for one whose fan-out failed and was caught: the
-// step that should fold it then says so.
+// for another item than its own, a step that starts over begins once no step before it is still to come, the view says what it
+// waits for, a failure that is caught never costs it the answers that it waited to fold, and a run whose provider is back ends
+// without an edit, but for one whose fan-out failed and was caught: the step that should fold it then says so.
 import assert from "node:assert/strict";
 import test from "node:test";
 import { answerFence } from "../src/engine/answer.ts";
@@ -111,7 +111,7 @@ function rowsOf(text: string): readonly Fold[] {
 test("a consolidate step over random commands spends what it was asked for, leaves alone what it does not name, and ends without an edit", () => {
   const seen = {
     retried: 0, whole: 0, stopped: 0, amended: 0, edited: 0, killed: 0, foldedAgain: 0, batches: 0,
-    failedItem: 0, cancelledItem: 0, fileTaken: 0, repoTaken: 0, budgetUsedUp: 0, leftPartial: 0, askedPartial: 0, readEarlier: 0, listAnew: 0, listKept: 0, waitsForInput: 0, inputCaught: 0, fanCaught: 0,
+    failedItem: 0, cancelledItem: 0, fileTaken: 0, repoTaken: 0, budgetUsedUp: 0, leftPartial: 0, askedPartial: 0, readEarlier: 0, listAnew: 0, listKept: 0, waitsForInput: 0, inputCaught: 0, fanCaught: 0, behindCaught: 0, besideFailed: 0,
   };
   for (let nth = 0; nth < CASES; nth += 1) {
     const seed = (SEED + nth * 7919) >>> 0;
@@ -130,11 +130,19 @@ test("a consolidate step over random commands spends what it was asked for, leav
     const beside = lateInput || r.chance(0.3);
     const caught: JsonObject = r.chance(0.3) ? { on_fail: "skip" } : {};
     const ctxCaught: JsonObject = beside && r.chance(0.5) ? { on_fail: r.pick(["skip", "side"]) } : {};
+    // `late` is behind a failure that is caught, and that one behind the failure of `src`, which is not.
+    const between = r.chance(0.4);
+    const waited = [...(beside ? ["ctx"] : []), ...(between ? ["late"] : [])];
     const graph: JsonObject = {
       name: "fold", ...(capped ? { budget: { tokens: 20 + r.int(60) } } : {}), nodes: [
         { id: "fan", type: "agent", goal: "do {item}", retry: { bounded: 0, transient: 0 }, fanout: { goal: "do {item}", items, ...quorum }, ...promise, ...caught },
         agent("ctx", ctxCaught),
-        agent("fold", { after: beside ? ["fan", "ctx"] : ["fan"], ...(lateInput ? { inputs: ["ctx.rules"] } : {}), consolidate: { from: "fan", batch: r.pick([1, 1, 2, 3]) } }),
+        ...(between ? [
+          agent("src", { fanout: { goal: "do {item}", items: ["one"] } }),
+          agent("mid", { after: ["src"], consolidate: { from: "src", batch: 1 }, on_fail: r.pick(["skip", "side"]) }),
+          agent("x"), agent("late", { after: ["mid", "x"] }),
+        ] : []),
+        agent("fold", { after: ["fan", ...waited], ...(lateInput ? { inputs: ["ctx.rules"] } : {}), consolidate: { from: "fan", batch: r.pick([1, 1, 2, 3]) } }),
         // It takes away what the fan-out left.
         agent("move", { after: ["fan"] }),
         agent("report", { after: ["fold"], after_partial: true }),
@@ -218,24 +226,40 @@ test("a consolidate step over random commands spends what it was asked for, leav
     };
 
     let startsOver = false;
+    /** The batch with which the step began again, and the failed steps that the view had it wait for until then. */
+    let began: string | undefined;
+    let named: readonly string[] = [];
     for (let acts = 0; acts < 32; acts += 1) {
+      const over = JSON.stringify(world.records["fan"]);
+      const first = (): string | undefined => world.prompts.find(({ key }) => /^fold#1(?:@|$)/u.test(key))?.key;
+      const at = first();
       const what = world.prompts.length === 0 ? r.pick([10, 10, 10, 11]) : r.int(12);
       const prompt = world.prompts.length === 0 ? undefined : r.pick([...world.prompts]);
       if (prompt !== undefined && what < 8) {
         // Batches, the list that is made of what they lost, and the step they read fail often enough for a retry to find some of them done.
-        if (r.chance(/^(?:fold|redo|ctx)#/u.test(prompt.key) ? 0.5 : 0.25)) world.end(prompt.key, "dies", 4);
+        if (r.chance(/^(?:fold|redo|ctx|src)#/u.test(prompt.key) ? 0.5 : 0.25)) world.end(prompt.key, "dies", 4);
         else answers(prompt.key, prompt.text);
       } else if (what === 8) {
         if (!("refused" in world.tell({ do: "kill", step: r.pick(["fold", "fan", "side", "redo"]) }))) seen.killed += 1;
       } else if (what === 9) {
         if (r.chance(0.4) && !("refused" in world.tell({ do: "stop" }))) seen.stopped += 1;
-      } else if (what === 10) retry(r.chance(0.3));
-      else {
-        const edited = r.pick([undefined, "side", "fold", "ctx"]);
+      } else if (what === 10) {
+        if (retry(r.chance(0.3))) began = undefined;
+      } else {
+        const edited = r.pick([undefined, "side", "fold", "ctx", ...(between ? ["mid", "mid"] : [])]);
         if ("refused" in world.amend(edited)) continue;
         seen[edited === undefined ? "amended" : "edited"] += 1;
-        if (edited === "fold" || (edited === "ctx" && beside)) allowed += 1;
+        if (edited === "fold" || edited === "mid" || (edited === "ctx" && beside)) [allowed, began] = [allowed + 1, undefined];
       }
+      // With a fan-out that runs again it begins as it did at first, and waits for nothing else.
+      if (over !== undefined && over === JSON.stringify(world.records["fan"]) && first() !== undefined && first() !== at) {
+        began = first();
+        for (const id of named) assert.notEqual(world.records[id]?.status, "failed", `${where}: the view had the consolidate step wait for ${id}, which had failed for good`);
+        if (between && world.records["mid"]?.status === "skipped") seen.behindCaught += 1;
+        if (waited.some((id) => world.records[id]?.status === "failed")) seen.besideFailed += 1;
+      }
+      const late = began === undefined ? undefined : world.prompts.find(({ key }) => waited.includes(key.split("#")[0] ?? ""))?.key;
+      assert.equal(late, undefined, `${where}: ${String(began)} began before ${String(late)}, which the consolidate step waits for`);
       if (world.run.ended !== undefined) check();
       if (startsOver && "on_fail" in ctxCaught) {
         assert.doesNotMatch(world.records["fold"]?.error ?? "", /inputs could not be read/u, `${where}: the consolidate step waited for its inputs, and failed over a step whose failure is caught`);
@@ -243,6 +267,7 @@ test("a consolidate step over random commands spends what it was asked for, leav
       }
       const fold = view(world.run).steps.find(({ id }) => id === "fold");
       startsOver = fold?.state === "pending" && world.records["fan"] !== undefined;
+      named = startsOver && fold?.state === "pending" ? fold.waitsFor.filter((id) => world.records[id]?.status === "failed") : [];
       // A run that its budget is ending starts nothing more, whatever a step waits for.
       if (world.run.ended !== undefined || capped || fold?.state !== "pending") continue;
       assert.notDeepEqual(fold.waitsFor, [], `${where}: the consolidate step has not begun, and the view says that it waits for nothing`);
