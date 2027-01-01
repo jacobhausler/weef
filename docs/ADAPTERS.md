@@ -94,9 +94,11 @@ A harness may take the first word of a prompt for a command of its own, and answ
 
 At a limit, a `stop` or a `kill`, the process tree of the program is ended across process groups: every process that descends from it is stopped first, then its group is killed. There is no SIGTERM before it, so nothing can be cleaned up or printed. When a program ends by itself, what it left in the background lives on as well.
 
-## What a round left behind
+## What an agent leaves in its harness
 
-A harness whose sessions outlive their agent's process can end what its sessions left running outside it: `Talk.endLeft(sessions, mayEnd)` gets every session that is to be ended by then in one call, those of all homes and profiles, and answers for each what it could not end, or nothing; one that could not be ended comes again in a later call; an adapter that needs a connection per home groups them itself. `mayEnd(session)` is asked before each kill: it is false once the agent has been asked again in that session, and what it has running is then left alone. The host allows the call ten seconds; a session it gets no answer for is named with the reason.
+A harness that keeps the background commands of its sessions outside the programs of their agents can end them for weef, with `Talk.endLeft(sessions)`. One call has every session that is to be ended by then, those of all homes and profiles, the most urgent first. It answers for each session what it could not end, or nothing. What was started in a session after its `beforeMs` is of somebody who went on in it, and stays.
+
+The host gives the call ten seconds. A step whose session could not be ended, or that it got no answer for, is named with the reason under `atWork`. Such a session comes again when its run ends, and then with each `weef tick` until a day later.
 
 ## What a step asks for
 
