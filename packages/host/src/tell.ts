@@ -32,10 +32,11 @@ const promptId = (id: string, notices: readonly Notice[]): string => `weef-${cre
 
 /** The telling ends with the scope. */
 export const tellerOf = (id: string, dir: string, store: Store): Effect.Effect<Teller, never, Scope.Scope> => Effect.gen(function* () {
-  const { owner } = store.about;
+  const { owner, chat } = store.about;
   const way = owner === undefined ? undefined : yield* wayTo(owner);
   if (way === undefined) return { saved: (run) => { leaveMark(run, store); }, through: () => Effect.void };
-  const { talk, to } = way;
+  const { talk } = way;
+  const to = { ...way.to, ...(chat === undefined ? {} : { chat }) };
   let run: Run | undefined;
   let last = "";
   /** Counts what is new, and not each time that the run is saved. */
