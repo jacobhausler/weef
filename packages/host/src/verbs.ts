@@ -241,7 +241,7 @@ const amended = (request: Request, { approve }: Caller): Effect.Effect<Reply, Re
   if (request.action === "amend") yield* ownRun(id, "amend");
   const { document, status: { about, driven } } = yield* runOf(id);
   const { adapter } = yield* harnessOf(about.harness);
-  const data = graph ?? (yield* Effect.fromResult(patched(document, patch, about.values)));
+  const data = graph ?? (yield* Effect.fromResult(patched(document, patch)));
   const env = yield* envOf(adapter, data, about.home);
   const next = yield* amending(about, document.launch.graph, data, {
     ...(graph === undefined ? {} : { whole: true }),
@@ -279,7 +279,7 @@ const saved = (request: Request): Effect.Effect<Reply, Refused> => Effect.gen(fu
   if (from !== undefined && from.status.about.includes !== undefined) {
     return yield* no(`the graph of this run has the steps of ${from.status.about.includes.join(", ")} in it, and saved like that it would not follow them: save the graph file that includes them`);
   }
-  const entry = inEntry(from === undefined ? given : graphOf(from.document, from.status.about.values));
+  const entry = inEntry(from === undefined ? given : graphOf(from.document, from.status.about.values ?? {}));
   if ("broken" in entry) return yield* no(`that is no graph: ${entry.broken}`);
   const { graph: all, names, notes, inner, saved } = yield* whole(entry.graph, name);
   const source: Source = { graph: all, meta: entry.meta, from: name, includes: names, notes, inner, saved };

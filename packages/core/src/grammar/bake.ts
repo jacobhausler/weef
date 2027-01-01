@@ -6,7 +6,12 @@ import type { Dict } from "./wire.ts";
 
 // An explicit null counts as absent, so it cannot block a default.
 
-export function bakeDefaults(graph: Dict): Dict {
+/** Whether a text begins with another one and not in the middle of a word: `rainbow` does not begin with `rain`. */
+const beginsWith = (text: string, start: string): boolean =>
+  text.startsWith(start) && !(/[\p{L}\p{N}_]$/u.test(start) && /^[\p{L}\p{N}_]/u.test(text.slice(start.length)));
+
+/** `says` gives a text its values. A context that begins with the shared one, as it is written or as it comes out, does not get it again. */
+export function bakeDefaults(graph: Dict, says: (text: string) => string = (text) => text): Dict {
   const defaults = obj(graph["defaults"]) ?? {};
   const nodes = arr(graph["nodes"]).map((raw) => {
     if (!isJsonObject(raw)) return raw;
@@ -33,7 +38,7 @@ export function bakeDefaults(graph: Dict): Dict {
     }
     const pre = isStr(defaults["context"]) ? defaults["context"] : "";
     const own = isStr(n["context"]) ? n["context"] : "";
-    if (pre !== "" && !own.startsWith(pre)) n["context"] = pre + (own !== "" ? `\n\n${own}` : "");
+    if (pre !== "" && !own.startsWith(pre) && !beginsWith(says(own), says(pre))) n["context"] = pre + (own !== "" ? `\n\n${own}` : "");
     return n;
   });
   return { ...graph, nodes: nodes };

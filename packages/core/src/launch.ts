@@ -180,7 +180,9 @@ export function materialize(input: unknown, args: LaunchArgs, env: ValidateEnv):
     binding = { kind: "map", map: seam.binding };
     stamped = seam.binding;
   }
-  let concrete: MutableJsonObject = { ...structuredClone(judged.baked), name: named };
+  const values = { ...obj(obj(asRead["run_context"])?.["defaults"]), ...(told?.kind === "map" ? told.map : {}) };
+  const baked = stamped === undefined && Object.keys(values).length > 0 ? bakeDefaults(judged.document, saidWith(values, args.guessedKeys)) : judged.baked;
+  let concrete: MutableJsonObject = { ...structuredClone(baked), name: named };
   const hopeless = beyondValues(concrete, env, args.everyText, invalid);
   if (hopeless !== null) return fail(hopeless);
   if (stamped === undefined) {
@@ -239,6 +241,12 @@ export function materialize(input: unknown, args: LaunchArgs, env: ValidateEnv):
     bindings: stamped,
   };
 }
+
+/** A text with its values, and each `{run.KEY}` without one as it is written. */
+const saidWith = (values: JsonObject, guessedKeys: readonly string[] = []) => (text: string): string => text.replace(RUN_REF, (whole, key: string) => {
+  const value = Object.hasOwn(values, key) && !guessedKeys.includes(key) ? values[key] : undefined;
+  return isStr(value) ? value : whole;
+});
 
 /** How many places a warning names before it only counts the rest: an agent pays for what it reads. */
 const NAMED = 30;
@@ -377,7 +385,7 @@ function resolveParams(graph: MutableJsonObject, told: RunContextTold | undefine
 
   const { params: _contract, ...rest } = graph;
   const concrete: MutableJsonObject = { ...rest, nodes: kept };
-  const baked = (nodes: MutableJsonObject[]): MutableJsonObject => bakeDefaults({ ...rest, nodes });
+  const baked = (nodes: MutableJsonObject[]): MutableJsonObject => bakeDefaults({ ...rest, nodes }, saidWith(eff, guessedKeys));
 
   // The totality pass asks the owner of the `{run.KEY}` enumeration, over the MATERIALIZED graph: a
   // reference that lived only in an unchosen `by` case counts for nothing — which is the point.
