@@ -52,6 +52,11 @@ export function operativeEntries(
   return out;
 }
 
+/** The texts of one node that a launch fills: the `render` places always, and with `every` the `literal` and `argv` ones too. */
+export function filledEntries(node: Dict, every = false): readonly OperativeEntry[] {
+  return operativeEntries(node).filter((entry) => entry.role === "render" || every);
+}
+
 /** Render every operative text a launch fills, in the enumeration's order, copy-on-write. Every launch fills the
  *  `render` places; with `every` it also fills the `literal` and `argv` places, which only a saved graph has filled.
  *  `renderText` is handed the text and whether the place is fan-out territory: under `fanout`, or the node's own
@@ -62,8 +67,7 @@ export function renderOperative(
 ): Dict {
   const hasFanout = obj(node["fanout"]) !== undefined;
   let out: Dict = { ...node };
-  for (const entry of operativeEntries(node)) {
-    if (entry.role !== "render" && !every) continue;
+  for (const entry of filledEntries(node, every)) {
     const fanout = entry.field.startsWith("fanout.") || (entry.field === "goal" && hasFanout);
     const written = writeAt(out, entry.path, renderText(entry.text, fanout));
     out = isJsonObject(written) ? written : out;

@@ -7,7 +7,7 @@ import type { GraphError, GraphWarning } from "./grammar/errors.ts";
 import { waitersOn } from "./grammar/graph-walk.ts";
 import { beadCloseErrors } from "./grammar/rules-node.ts";
 import { judge, routeNodes } from "./grammar/validate.ts";
-import { operativeEntries, referKeys, renderOperative } from "./grammar/runrefs.ts";
+import { filledEntries, operativeEntries, referKeys, renderOperative } from "./grammar/runrefs.ts";
 import { pyList, pyRepr, type MutableJsonObject } from "./json.ts";
 import { arr, isNum, isStr, obj } from "./grammar/wire.ts";
 import { LANE_WIDTH_KEYS, RUN_KEY_OK, RUN_REF, firstRunKey, laneWidths } from "./grammar/laws.ts";
@@ -76,6 +76,9 @@ type LaunchResult =
   | ({ readonly ok: false } & LaunchRefusal);
 
 const fail = (refusal: LaunchRefusal): LaunchResult => ({ ok: false, ...refusal });
+
+/** A key this harness refuses anyway stands before any value that a refusal would ask for. */
+const beforeAsking = (graph: MutableJsonObject, env: ValidateEnv, refusal: LaunchRefusal): LaunchRefusal => unservedKeys(graph, env) ?? refusal;
 
 /** What a launch may say. `name` overrides the graph's own; the two widths are refused when the graph
  *  already declares them; `runContext` is a map of bindings or a seed note. `everyText` fills a `{run.KEY}` also
@@ -175,22 +178,16 @@ export function materialize(input: unknown, args: LaunchArgs, env: ValidateEnv):
       const wanted = new Set([...filledKeys(concrete, args.everyText), ...arr(contract?.["required"]).filter(isStr)]);
       const missing = [...wanted].filter((key) => !Object.hasOwn(given, key)).sort();
       if (missing.length > 0) {
-        // A key this harness refuses anyway stands before any value the refusal would ask for.
-        const unserved = unservedKeys(concrete, env);
-        if (unserved !== null) return fail(unserved);
-        return fail({
+        return fail(beforeAsking(concrete, env, {
           errorType: "missing_run_context_keys",
           error: `run_context must bind non-empty string values for: ${missing.join(", ")}; refused before any write or spawn`,
           errors: some(missing.map((key) => ({ node: null, field: key, msg: `{run.${key}} has no value` }))),
-        });
+        }));
       }
     }
     if (contract !== undefined) {
       const filled = fillContract(contract, told);
-      if ("refusal" in filled) {
-        const unserved = unservedKeys(concrete, env);
-        return fail(unserved ?? filled.refusal);
-      }
+      if ("refusal" in filled) return fail(beforeAsking(concrete, env, filled.refusal));
       binding = filled.binding === undefined ? undefined : { kind: "map", map: filled.binding };
     }
   }
@@ -362,11 +359,7 @@ function resolveParams(graph: MutableJsonObject, told: RunContextTold | undefine
       flag(slot, "required pin is unbound — pin slots carry run content and are never defaulted");
     }
   }
-  if (violations.length > 0) {
-    // A key this harness refuses anyway stands before any value the refusal above would ask for.
-    const unserved = unservedKeys(concrete, env);
-    return { refusal: unserved ?? violationRefusal(violations) };
-  }
+  if (violations.length > 0) return { refusal: beforeAsking(concrete, env, violationRefusal(violations)) };
 
   return { graph: concrete, binding: eff };
 }
@@ -408,7 +401,7 @@ const fillsAll = (node: JsonObject, every: LaunchArgs["everyText"]): boolean => 
 
 /** The keys of the texts that a launch with `every` fills. */
 const filledKeys = (graph: JsonObject, every: LaunchArgs["everyText"]): Set<string> => new Set(nodesOf(graph).flatMap((node) =>
-  operativeEntries(node).filter(({ role }) => role === "render" || fillsAll(node, every)).flatMap(({ text }) => [...text.matchAll(RUN_REF)].map(([, key = ""]) => key))));
+  filledEntries(node, fillsAll(node, every)).flatMap(({ text }) => [...text.matchAll(RUN_REF)].map(([, key = ""]) => key))));
 
 /** A seed appends to every first-wave agent and may not leave a reference dangling; a map substitutes once over
  *  the surface its launch fills and never re-interpolates. `every` names the nodes whose every operative text a
