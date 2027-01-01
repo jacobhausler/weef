@@ -159,11 +159,13 @@ test("a 401 names the login command and keeps what the harness said", () => {
 });
 
 test("a reply that broke off is said, as it has no turn, and a request that was refused or never sent is none", () => {
-  const isSaid = (message: string): boolean | undefined => adapter.hear({ stdout: JSON.stringify({ type: "turn.failed", error: { message } }), stderr: "" }).brokeOff;
-  assert.equal(isSaid("stream disconnected before completion: stream closed before response.completed"), true);
-  for (const message of ["stream disconnected before completion: error sending request for url (http://127.0.0.1:1/v1/responses)", "unexpected status 503 Service Unavailable: overloaded", "exceeded retry limit, last status: 429 Too Many Requests"]) {
-    assert.equal(isSaid(message), undefined, message);
-  }
+  const isSaid = (...messages: readonly string[]): boolean | undefined => adapter.hear({
+    stdout: messages.map((message, at) => JSON.stringify(at === messages.length - 1 ? { type: "turn.failed", error: { message } } : { type: "error", message: `Reconnecting... 1/5 (${message})` })).join("\n"), stderr: "",
+  }).brokeOff;
+  const [cut, refused, limited, unsent] = ["stream disconnected before completion: stream closed before response.completed", "unexpected status 503 Service Unavailable: overloaded",
+    "exceeded retry limit, last status: 429 Too Many Requests", "stream disconnected before completion: error sending request for url (http://127.0.0.1:1/v1/responses)"] as const;
+  assert.deepEqual([[cut], [cut, refused], [refused, cut]].map((messages) => isSaid(...messages)), [true, true, true]);
+  assert.deepEqual([[refused], [limited], [unsent], [unsent, refused]].map((messages) => isSaid(...messages)), [undefined, undefined, undefined, undefined]);
 });
 
 test("an MCP tool call's result keeps the text of its content blocks", () => {
