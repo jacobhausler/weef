@@ -290,3 +290,34 @@ test("each sentence of Hermes for a login at its limit is one, with the end that
     assert.deepEqual(heard(error), { kind: "model-error", detail: error, cause: Number(error.slice(5, 8)) });
   }
 });
+
+const LOST = "Gateway disconnected; turn outcome is unknown. Resume the printed session ID to check whether it completed or was interrupted; do not resend the work.";
+
+test("a gateway that restarts is waited for, a turn that it took with it is interrupted, and its final words are final", () => {
+  const heard = (error: string, worked: boolean, more: object = { timestamp: 1000 }) => hermes.hear({ stderr: "", stdout: [
+    ...(worked ? [{ type: "tool_use", name: "terminal", input: {} }] : []), { type: "result", session_id: "s", exit_code: 1, text: "", tokens: {}, error, ...more },
+  ].map((line) => JSON.stringify(line)).join("\n") }).end;
+  for (const error of [
+    "Gateway draining: not_ready", "Gateway starting: deadline", "Gateway inaccessible: invalid_control_peer (it was replaced)", "Gateway inaccessible: incomplete_control_response",
+    "Gateway connection failed; no local fallback", "Gateway disconnected before the request was sent; nothing was sent.", LOST, "runtime_draining", "runtime_retired (profile: another one has it)",
+  ]) {
+    assert.deepEqual(heard(error, false), { kind: "model-error", detail: error, cause: "limit", untilMs: 31_000 });
+    assert.deepEqual(heard(error, false, {}), { kind: "model-error", detail: error, cause: "limit" }, "a stream without times names no end");
+    assert.deepEqual(heard(error, true), { kind: "interrupted", detail: error });
+  }
+  for (const error of [
+    "Gateway could not start: the log says why", "Gateway absent: not_ready", "Gateway inaccessible: profile_mismatch", "Gateway inaccessible: invalid_control_peers_of_another_kind",
+    "Hermes is taking too long to answer; it may be busy, and it may still finish this.", "the tool said: Gateway draining: not_ready", "runtime_draining_other",
+  ]) {
+    for (const worked of [false, true]) assert.deepEqual(heard(error, worked), { kind: "model-error", detail: error });
+  }
+});
+
+test("an agent whose gateway restarts under it goes on in its session once the new one is there", async () => {
+  const at = weef([{ id: "a", type: "agent", goal: "answer", timeout: 60, retry: { transient: 1, bounded: 0 } }],
+    { a: [{ sleep_before: 0, then_error: LOST }, { error: "Gateway draining: not_ready" }, { answer: { n: 1 } }] });
+  const { records } = await at.run();
+  assert.deepEqual([records["a"]?.status, records["a"]?.output, records["a"]?.attempts], ["done", { n: 1 }, 3]);
+  assert.deepEqual(logOf(at.script).map(({ resumed }) => resumed), [false, true, true]);
+  assert.equal(at.sessions().length, 1);
+});
