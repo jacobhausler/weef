@@ -553,8 +553,10 @@ test("a check that nobody gave values to judges what is known, and names no valu
   assert.match(wrong.out.refused.error, /argv\[0\] "nowhere-to-be-found" is not resident/u);
   // So is a path that its author began or ended wrong, by all three.
   mkdirSync(join(at.home, "library"), { recursive: true });
-  for (const [text, says] of [["scripts/{run.x}.sh", "script operand must be an absolute"], ["/opt/cache/{run.x}", "folder 'cache' on the path"], ["/home/x/{run.x}", "outside the stable install roots"], ["{run.x}/scratch/x.sh", "folder 'scratch' on the path"], ["/opt/$NAME/{run.x}", "not a literal path"]] as const) {
-    const graph = { name: "path", nodes: [gate({ wait: wait("/bin/sh", text) })] };
+  for (const [text, says, root] of [["scripts/{run.x}.sh", "script operand must be an absolute"], ["/opt/cache/{run.x}", "folder 'cache' on the path"], ["/home/x/{run.x}", "outside the stable install roots"], ["{run.x}/scratch/x.sh", "folder 'scratch' on the path"], ["/opt/$NAME/{run.x}", "not a literal path"],
+    ["scripts/{run.x}", "script operand must be an absolute", "scripts"], ["/opt/cache/{run.x}", "folder 'cache' on the path", "/opt/cache"]] as const) {
+    // With a `root` the path begins with a default.
+    const graph = { name: "path", ...(root === undefined ? {} : { run_context: { required: ["x"], defaults: { root } } }), nodes: [gate({ wait: wait("/bin/sh", root === undefined ? text : text.replace(root, "{run.root}")) })] };
     writeFileSync(join(at.home, "library", "path.json"), JSON.stringify(graph));
     const { out: saved } = await at.weef("save", "other", at.file("path.json", graph));
     const { out: from } = await at.weef("validate", "--from", "path");

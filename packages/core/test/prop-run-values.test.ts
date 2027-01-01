@@ -205,14 +205,15 @@ test("a check that nobody gave values to refuses a program or a script exactly w
   const after = ["", ".sh", "/x.sh", "/scratch/x.sh", "$X", "}", "/{run.b}"];
   const values = ["x", "/x", "/usr/bin/x", "r/bin/x", "che/x", "tools/x"];
   const tally = { good: 0, refused: 0 };
-  const said = (until_argv: readonly string[], args: object): string | undefined => {
+  const said = (until_argv: readonly string[], args: object, contract: object = {}): string | undefined => {
     const nodes = [{ id: "g", type: "gate", wait: { every_s: 1, timeout_s: 9, until_argv } }, { id: "e", type: "echo", output: "{run.a} {run.b}" }];
-    const done = open({ name: "paths", nodes }, { ...rooted, args: { everyText: true, ...args } }, host);
+    const done = open({ name: "paths", ...contract, nodes }, { ...rooted, args: { everyText: true, ...args } }, host);
     return "refused" in done ? done.refused.error : undefined;
   };
   const unsaid = { runContext: { a: "a", b: "b" }, guessedKeys: ["a", "b"] };
   for (const argv of [(text: string) => [text], (text: string) => ["/bin/sh", text], (text: string) => ["/usr/bin/env", "A={run.b}", text]]) {
-    for (const text of before.flatMap((head) => after.map((tail) => `${head}{run.a}${tail}`))) {
+    for (const [head, rest] of before.flatMap((head) => after.map((tail) => [head, `{run.a}${tail}`] as const))) {
+      const text = `${head}${rest}`;
       const checked = said(argv(text), unsaid);
       const starts = values.filter((a) => {
         const given = { runContext: { a, b: "x" } };
@@ -223,6 +224,10 @@ test("a check that nobody gave values to refuses a program or a script exactly w
       assert.equal(checked === undefined, starts.length > 0, `${JSON.stringify(argv(text))}: the check says ${String(checked)}, and it starts with ${JSON.stringify(starts)}`);
       if (checked !== undefined) assert.ok(checked.includes(JSON.stringify(text)), `${text} is not named as it is written: ${checked}`);
       tally[checked === undefined ? "good" : "refused"] += 1;
+      // What a default brings in before the value is judged like what the author wrote there.
+      if (head === "") continue;
+      const brought = said(argv(`{run.c}${rest}`), unsaid, { run_context: { required: ["a", "b"], defaults: { c: head } } });
+      assert.equal(brought === undefined, checked === undefined, `${JSON.stringify(argv(text))}, its beginning out of a default: the check says ${String(brought)}`);
     }
   }
   // No program may sit under such a folder, but where it is that of a declared root.

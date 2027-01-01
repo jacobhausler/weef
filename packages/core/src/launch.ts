@@ -82,10 +82,15 @@ const fail = (refusal: LaunchRefusal): LaunchResult => ({ ok: false, ...refusal 
 function beyondValues(graph: MutableJsonObject, env: ValidateEnv, every: LaunchArgs["everyText"]): LaunchRefusal | null {
   const routed = routeNodes(structuredClone(graph), env, (_step, _field, text) => firstRunKey(text) !== null);
   if (!routed.ok) return graphInvalid(routed.errors);
-  const unbound = unboundArgvRefs(graph, (step) => fillsAll(step, every));
+  return checkRefusal(graph, env, (step) => fillsAll(step, every)) ?? unservedKeys(graph, env) ?? reworkRefusal(graph);
+}
+
+/** What is wrong in the checks of a graph, whatever is given to a `{run.KEY}` of theirs that still `waits` for its value. */
+function checkRefusal(graph: MutableJsonObject, env: ValidateEnv, waits: NodeCtx["waits"]): LaunchRefusal | null {
+  const unbound = unboundArgvRefs(graph, waits);
   if (unbound !== null) return unbound;
   const paths = nodesOf(graph).flatMap((node) => checkErrors(node, env));
-  return paths.length > 0 ? graphInvalid(some(paths)) : unservedKeys(graph, env) ?? reworkRefusal(graph);
+  return paths.length > 0 ? graphInvalid(some(paths)) : null;
 }
 
 /** What a launch may say. `name` overrides the graph's own; the two widths are refused when the graph
@@ -227,8 +232,8 @@ export function materialize(input: unknown, args: LaunchArgs, env: ValidateEnv):
   const routed = routeNodes(concrete, env, isOpen);
   if (!routed.ok) return fail(graphInvalid(routed.errors));
 
-  const unbound = unboundArgvRefs(concrete, isOpen);
-  if (unbound !== null) return fail(unbound);
+  const wrong = checkRefusal(concrete, env, isOpen);
+  if (wrong !== null) return fail(wrong);
 
   const strings = submitted.warnings.filter((row): row is string => typeof row === "string");
   const rows = judged.warnings.filter((row): row is GraphWarning => typeof row !== "string");
