@@ -7,14 +7,14 @@ import { arr, isStr, nodeId, obj, strOrEmpty, truthy } from "./wire.ts";
 import type { Dict } from "./wire.ts";
 
 /** A step may name a profile that the host has, and a host that serves none refuses it whatever it names.
- *  Nothing is known of a `{run.KEY}` until a launch has `filled` it. */
-export function profileErrors(baked: Dict, { serves }: ValidateEnv, filled: boolean): GraphError[] {
+ *  Nothing is known of a `{run.KEY}` until a launch has `filled` it; `guessed` is the steps whose profile came
+ *  from a value a check made up, whose name nobody chose. */
+export function profileErrors(baked: Dict, { serves }: ValidateEnv, filled: boolean, guessed: readonly string[] = []): GraphError[] {
   const names = serves?.profile;
-  const guessed = serves?.guessedProfiles ?? [];
   const why = names === undefined ? "weef has no profiles" : `this host has ${pyList([...names].sort())}`;
   return arr(baked["nodes"]).flatMap((n) =>
     !isJsonObject(n) || !("profile" in n) || n["type"] !== "agent"
-      || names?.includes(String(n["profile"])) === true || guessed.some(({ step, profile }) => step === n["id"] && profile === n["profile"])
+      || names?.includes(String(n["profile"])) === true || guessed.includes(String(n["id"]))
       || (!filled && names !== undefined && names.length > 0 && isStr(n["profile"]) && firstRunKey(n["profile"]) !== null) ? [] : [{
       node: isStr(n["id"]) ? nodeId(n["id"]) : null,
       field: "profile",

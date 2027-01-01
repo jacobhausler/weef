@@ -74,8 +74,8 @@ export function judge(raw: unknown, env: ValidateEnv, { authored } = { authored:
 
 /** Settle the route of every agent and write it into the nodes of `baked`, which a launch stores: run it once, after the last
  * change to a node. */
-export function routeNodes(baked: Dict, env: ValidateEnv, { filled } = { filled: true }): { readonly ok: true; readonly routes: ResolvedRoutes } | Refused {
-  const profileRows = profileErrors(baked, env, filled);
+export function routeNodes(baked: Dict, env: ValidateEnv, { filled = true, guessed = [] }: { readonly filled?: boolean; readonly guessed?: readonly string[] } = {}): { readonly ok: true; readonly routes: ResolvedRoutes } | Refused {
+  const profileRows = profileErrors(baked, env, filled, guessed);
   if (profileRows.length > 0) return failWith(profileRows);
   const policyRows = modelPolicyRows(baked, env);
   if (policyRows.length > 0) return failWith(policyRows);

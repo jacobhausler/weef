@@ -18,7 +18,7 @@ import { because, Refused } from "./refused.ts";
 import { agentOf, HARNESS_PICKS } from "./rounds.ts";
 import { runOf } from "./runs.ts";
 import { createStore, type About } from "./store.ts";
-import { guessedProfiles, keysOf, paramsOf, valuesIn, type Context } from "./values.ts";
+import { keysOf, paramsOf, valuesIn, type Context } from "./values.ts";
 
 export type Launch = {
   readonly on?: string | undefined;
@@ -174,8 +174,9 @@ export const judged = (source: Source, launch: Launch, dir = join(runsRoot(), "n
   const context = handed(values, every);
   const here = yield* envOf(adapter, graph, home);
   const has = here.serves?.profile ?? [];
-  const rendered = guesses === undefined || has.length === 0 || !isObject(graph) ? [] : guessedProfiles(graph, guesses);
-  const env = rendered.length === 0 ? here : { ...here, serves: { ...here.serves, guessedProfiles: rendered } };
+  // The run context of a check that nobody gave values to: what a profile made of one says nobody knows.
+  const guessedKeys = isObject(guesses) && has.length > 0 ? Object.keys(guesses) : undefined;
+  const env = guessedKeys === undefined ? here : { ...here, serves: { ...here.serves, guessedKeys } };
   yield* refuseFolded(graph, weefHome(), diskHere);
   const { seen: runDir } = inRun(dir);
   const unkept = adapter.unkept?.(runDir);
@@ -187,9 +188,9 @@ export const judged = (source: Source, launch: Launch, dir = join(runsRoot(), "n
   yield* refuseUnserved(adapter, made.run.launch.graph, made.run.launch.model);
   // The adapter would look into the home of a profile that a check made up.
   const nodes = made.run.launch.graph["nodes"] as readonly Json[];
-  const guessed = (node: Json): boolean => rendered.some(({ step, profile }) => step === node["id"] && profile === node["profile"]);
-  const leftOut = nodes.filter(guessed);
-  yield* refuseJudged(adapter, { ...made.run.launch.graph, nodes: nodes.filter((node) => !guessed(node)) } as Run["launch"]["graph"], { home, runDir, starts: () => true, isQuiet: true });
+  const guessed = new Set(made.guessedSteps ?? []);
+  const leftOut = nodes.filter((node) => guessed.has(String(node["id"])));
+  yield* refuseJudged(adapter, { ...made.run.launch.graph, nodes: nodes.filter((node) => !guessed.has(String(node["id"]))) } as Run["launch"]["graph"], { home, runDir, starts: () => true, isQuiet: true });
   const params = isObject(source.graph) ? paramsOf(source.graph, undefined) : {};
   const unused = isObject(values) ? Object.keys(values).filter((key) => !Object.hasOwn(params, key)) : [];
   const now = view(made.run);

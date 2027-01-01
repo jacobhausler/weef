@@ -55,13 +55,6 @@ function ownValues({ params, run_context: contract }: Json): Json {
   return isObject(defaults) ? defaults : {};
 }
 
-/** What the `profile` of a step becomes that reads one of the `guesses` of a check: no host can say whether it has that one. */
-export const guessedProfiles = (graph: Json, guesses: Json): readonly { readonly step: string; readonly profile: string }[] => stepsOf(graph).flatMap((step) =>
-  !isObject(step) ? [] : [step, ...Object.values(isObject(step["by"]) ? step["by"] : {}).flatMap((cases) => isObject(cases) ? Object.values(cases) : [])].flatMap((one) => {
-    const text = isObject(one) ? one["profile"] : undefined;
-    return typeof text === "string" && put(text, guesses) !== text ? [{ step: String(step["id"]), profile: put(text, valuesIn(graph, guesses)) }] : [];
-  }));
-
 export const valuesIn = (graph: Json, context: unknown): Json => ({ ...ownValues(graph), ...(isObject(context) ? context : {}) });
 
 /** `default` is applied when a launch says none; `example` is a default only the saver said; `domain` is the list a `tune` slot

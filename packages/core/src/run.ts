@@ -261,11 +261,11 @@ export type Opening = {
 };
 
 /** The document of a new run, with what the door warns of in the graph that runs, or why it refuses the graph. */
-export function open(graph: unknown, { env, runDir, model, restartLimit = DEFAULT_RESTART_LIMIT, args = {} }: Opening, host: Host): { readonly run: Run; readonly warnings: readonly (string | GraphWarning)[] } | { readonly refused: LaunchRefusal } {
+export function open(graph: unknown, { env, runDir, model, restartLimit = DEFAULT_RESTART_LIMIT, args = {} }: Opening, host: Host): { readonly run: Run; readonly warnings: readonly (string | GraphWarning)[]; readonly guessedSteps?: readonly string[] } | { readonly refused: LaunchRefusal } {
   const door = materialize(graph, args, env);
   if (!door.ok) return { refused: door };
   const launch = runLaunch(door, { model, caps: env.caps, restartLimit });
-  return { run: openLaunch(launch, resolve(runDir), host), warnings: door.warnings };
+  return { run: openLaunch(launch, resolve(runDir), host), warnings: door.warnings, ...(door.guessedSteps === undefined ? {} : { guessedSteps: door.guessedSteps }) };
 }
 
 /** The document of a launch, with no door in front: for a harness that learns the run dir only once its store holds the

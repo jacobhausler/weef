@@ -189,6 +189,24 @@ test("a saved graph asks for a value that is left only in a bead_close, and star
   await at.ok("run", "--from", "close", "--values", '{"id":"b-1"}', "--dry-run");
 });
 
+test("a profile is judged as the choice left it, and a by case that was not chosen is no guess", async () => {
+  const at = box({ "*": { says: { ok: true } } }, { harnesses: { values: { module: join(import.meta.dirname, "support/values-adapter.ts") } } });
+  const file = (fallback: string) => at.file(`by-${fallback}.json`, {
+    name: `by-${fallback}`,
+    params: { size: { kind: "tune", domain: ["s", "l"], default: fallback }, who: { kind: "pin" } },
+    nodes: [{ id: "a", type: "agent", goal: "do {run.who}", profile: "who", by: { size: { l: { profile: "{run.who}" } } } }],
+  });
+  // The case `l` was not chosen: the step's own literal profile stands and the harness refuses it.
+  const literal = await at.weef("validate", file("s"));
+  assert.equal(literal.code, 2, JSON.stringify(literal.out));
+  assert.match(literal.out.refused.error, /profile 'who' cannot be used/u);
+  // The chosen case fills the profile from a value nobody gave, so it is left out of the judge and warned once.
+  const guessed = await at.weef("validate", file("l"));
+  assert.equal(guessed.code, 0, JSON.stringify(guessed.out));
+  assert.deepEqual((guessed.out.warnings as readonly string[]).filter((line) => line.includes("not judged by the harness")),
+    ["step 'a' was not judged by the harness: its profile 'who' came from a value nobody gave"]);
+});
+
 test("a key the harness refuses anyway is refused at once, before any value is asked for", async () => {
   // The stand-in does not serve `bead_close`: no value could make the step start, so a saved graph without one is not asked.
   const at = atWith();

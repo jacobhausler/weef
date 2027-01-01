@@ -70,6 +70,8 @@ type LaunchResult =
       readonly programs: readonly GateProgram[];
       readonly bindings?: Readonly<Record<string, string>> | undefined;
       readonly warnings: readonly (string | GraphWarning)[];
+      /** The steps whose `profile` was filled from a value a check made up: nobody chose that name. */
+      readonly guessedSteps?: readonly string[] | undefined;
     }
   | ({ readonly ok: false } & LaunchRefusal);
 
@@ -194,6 +196,7 @@ export function materialize(input: unknown, args: LaunchArgs, env: ValidateEnv):
   }
 
   if (args.everyText !== undefined) delete concrete["run_context"];
+  const beforeBind = concrete;
   if (binding !== undefined) {
     const bound = bindRunContext(concrete, binding, args.everyText);
     if ("refusal" in bound) return fail(bound.refusal);
@@ -207,12 +210,19 @@ export function materialize(input: unknown, args: LaunchArgs, env: ValidateEnv):
     }
   }
 
+  // A profile that the run context filled from a value a check made up: nobody chose that name, so nobody knows it.
+  const guessedKeys = env.serves?.guessedKeys ?? [];
+  const guessedSteps = guessedKeys.length === 0 ? [] : nodesOf(concrete).flatMap((n) => {
+    const text = nodesOf(beforeBind).find((one) => one["id"] === n["id"])?.["profile"];
+    return isStr(text) && [...text.matchAll(RUN_REF)].some(([, key]) => guessedKeys.includes(key ?? "")) ? [String(n["id"])] : [];
+  });
+
   // Filling is behind us whether or not a binding came: a bead_close ref still standing was given no value.
   const closes = nodesOf(concrete).flatMap((n) => beadCloseErrors(n, env.serves?.bead_close === true));
   if (closes.length > 0) return fail(graphInvalid(some(closes)));
 
   // After filling, so a profile a run context names is judged by what it came out as.
-  const routed = routeNodes(concrete, env);
+  const routed = routeNodes(concrete, env, { guessed: guessedSteps });
   if (!routed.ok) return fail(graphInvalid(routed.errors));
 
   for (const refusal of [unboundArgvRefs(concrete), unservedKeys(concrete, env), reworkRefusal(concrete)]) {
@@ -227,6 +237,7 @@ export function materialize(input: unknown, args: LaunchArgs, env: ValidateEnv):
     graph: concrete,
     programs,
     bindings: stamped,
+    ...(guessedSteps.length === 0 ? {} : { guessedSteps }),
   };
 }
 
