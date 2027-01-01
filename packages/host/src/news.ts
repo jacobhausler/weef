@@ -65,8 +65,9 @@ export const inbox = <E>(owner: string, asks: CallOf, give: (news: News) => Effe
     const store = yield* openStore(dir);
     const run = yield* Effect.fromResult(store.load());
     const notices = run === undefined ? [] : dueIn(run, store);
+    if (run === undefined || notices.length === 0) return;
     const adapter = (yield* Effect.orElseSucceed(harnessOf(store.about.harness), () => undefined))?.adapter;
-    if (run !== undefined && notices.length > 0) told.push({ run: id, store, notices, text: wordsOf(run, id, dir, notices, callOf, (step) => textFates(store, adapter, dir, step), (notice) => store.isSent(notice)) });
+    told.push({ run: id, store, notices, text: wordsOf(run, id, dir, notices, callOf, (step) => textFates(store, adapter, dir, step), (notice) => store.isSent(notice)) });
   });
   // One that another build wrote, or that nothing can be said of, is no reason to keep the others back.
   for (const id of yield* Effect.fromResult(runIds())) yield* look(id).pipe(Effect.ignore, Effect.catchDefect(() => Effect.void));
