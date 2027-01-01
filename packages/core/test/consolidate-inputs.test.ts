@@ -27,7 +27,7 @@ test("a consolidate step that lists its fan-out under inputs is warned, with the
   assert.equal(rows.length, 1, JSON.stringify(rows));
   assert.equal(rows[0]?.node, "sum");
   const msg = rows[0]?.msg ?? "";
-  for (const said of ["'sum'", "'w'", "inputs", "consolidated_partial", "leave 'w' out of inputs"]) {
+  for (const said of ["'sum'", "'w'", "inputs", "nothing taken in", "leave 'w' out of inputs"]) {
     assert.ok(msg.includes(said), `${said} missing from: ${msg}`);
   }
 });
@@ -49,7 +49,7 @@ test("inputs from before the fan-out, and one beside it the door cannot place, a
   assert.deepEqual(inputWarns([fan, beside, sum({ after: ["w", "p"], inputs: ["p"] })]), []);
 });
 
-test("the warned graph runs every batch missing; the cured graph consolidates every item", () => {
+test("the warned graph fails the consolidate step and says its inputs could not be read; the cured graph consolidates every item", () => {
   const run = (extra: JsonObject) => {
     const { graph, wire } = typedGraph({ name: "c2", nodes: [fan, sum(extra)], result: "sum" });
     const { trace } = simulate({
@@ -60,15 +60,33 @@ test("the warned graph runs every batch missing; the cured graph consolidates ev
       },
     });
     const rows = trace["nodes"] as Record<string, JsonObject>;
-    return { verdict: trace["verdict"], output: rows["sum"]?.["output"] as JsonObject };
+    const step = rows["sum"] ?? {};
+    return { verdict: trace["verdict"], status: step["status"], errorClass: step["error_class"], error: step["error"], output: step["output"] as JsonObject };
   };
   const broken = run({ inputs: ["w"] });
-  assert.equal(broken.verdict, "done");
+  assert.deepEqual([broken.verdict, broken.status, broken.errorClass, broken.error],
+    ["failed", "failed", "precondition", "no item was taken in: inputs: w not resolvable"]);
   assert.deepEqual(
     [broken.output["batches"], broken.output["consolidated"], broken.output["missing"], broken.output["verdict"]],
     [[], 0, [0, 1], "consolidated_partial"],
   );
   const cured = run({});
-  assert.equal(cured.verdict, "done");
+  assert.deepEqual([cured.verdict, cured.status], ["done", "done"]);
   assert.deepEqual([cured.output["consolidated"], cured.output["missing"], cured.output["verdict"]], [2, [], "consolidated"]);
+});
+
+test("a consolidate step whose input is still at work when its fan-out begins fails, and names its inputs", () => {
+  const ctx: JsonObject = { id: "ctx", type: "agent", goal: "gather rules" };
+  const fold: JsonObject = { id: "sum", type: "agent", goal: "fold", after: ["w", "ctx"], consolidate: { from: "w", batch: 1 }, inputs: ["ctx.rules"] };
+  const { graph, wire } = typedGraph({ name: "c3", nodes: [fan, ctx, fold], result: "sum" });
+  const { trace } = simulate({
+    name: "c3", graph, wire, trace: {},
+    script: {
+      node_timeout: 60, concurrency: 4, item_concurrency: 8,
+      agents: { "w#0": { answer: { n: 1 } }, "w#1": { answer: { n: 2 } }, ctx: { answer: { n: 3 }, sleep_after: 30_000 }, "sum": { answer: { n: 4 } } },
+    },
+  });
+  const step = ((trace["nodes"] as Record<string, JsonObject>)["sum"] ?? {});
+  assert.deepEqual([trace["verdict"], step["status"], step["error_class"], step["error"]],
+    ["failed", "failed", "precondition", "no item was taken in: inputs: ctx.rules not resolvable"]);
 });

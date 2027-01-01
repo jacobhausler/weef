@@ -1,6 +1,6 @@
 // What an adapter imports: `import { open, want, next, answer } from "@weefco/weef-core"`. The rules he keeps are at the
 // head of `run.ts`.
-export { amendment, staleRevision, tell, type Amendment, type Command } from "./commands.ts";
+export { amendment, staleRevision, tell, wouldRetry, type Amendment, type Command } from "./commands.ts";
 export { drive, type Harness, type Running } from "./drive.ts";
 export type { AgentLaunch as PromptLaunch, CommandEnd, GateLaunch as Gate, Printed, ProbeResult } from "./engine/adapter.ts";
 export type { Unkept } from "./engine/declared-effects.ts";

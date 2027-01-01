@@ -3,7 +3,7 @@ import { wireNodesOf } from "./engine/admit.ts";
 import { closedRows, fanoutWireRow, type FanoutRow } from "./engine/fanout.ts";
 import { checkDeadlineMs, gateWakesItself } from "./engine/gate-step.ts";
 import { meters } from "./engine/plan.ts";
-import { orderOnlyOf, releasedPartials, releaseLaw } from "./engine/release.ts";
+import { orderOnlyOf, releasedPartials, releaseLaw, stillToCome } from "./engine/release.ts";
 import { decodeWave, spawnKeyOf, type RunResult } from "./engine/run-state.ts";
 import { budgetCapped, closerText, recordClass, recordWireDoc, type ErrorClass, type NodeRecord, type NodeStatus } from "./engine/state.ts";
 import { secondsToMs } from "./engine/time.ts";
@@ -122,7 +122,7 @@ export function view(run: Run): View {
         const final = finals.find((one) => one.batch === batch);
         return item(batch, final && {
           state: final.status, attempts: final.attempts, model: final.served_model,
-          errorClass: final.error_class ?? undefined, error: undefined,
+          errorClass: final.error_class ?? undefined, error: final.error,
           ...(final.spend === undefined ? {} : { spend: final.spend }),
         });
       });
@@ -170,7 +170,7 @@ export function view(run: Run): View {
     }
     if (startedAtMs !== undefined) return { ...step, state: "running", startedAtMs, dueAtMs: drain.get(id)?.deadlineMs };
     // A consolidate step starts as the items of its fan-out finish, whatever else its `after` names.
-    const waitsFor = source === undefined ? holdsBack(node) : records.has(source) ? [] : [source];
+    const waitsFor = source === undefined ? holdsBack(node) : !records.has(source) ? [source] : cells.has(source) ? [] : stillToCome(node, nodes, states);
     const answer = run.answers?.[id];
     return { ...step, state: "pending", waitsFor, ...(answer === undefined ? {} : { answer }) };
   };

@@ -2,7 +2,7 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 import * as Schedule from "effect/Schedule";
-import { amendment, staleRevision, type Receipt } from "@weefco/weef-core";
+import { amendment, staleRevision, wouldRetry, type Receipt } from "@weefco/weef-core";
 import { allowedIn, NEEDED, type Yes } from "./approval.ts";
 import { whoAsks } from "./asker.ts";
 import { readConfig } from "./config.ts";
@@ -229,8 +229,9 @@ const retried = (request: Request): Effect.Effect<Reply, Refused> => Effect.gen(
   yield* ownRun(id, "retry");
   const { document, status: { about: { harness, home }, driven, view } } = yield* runOf(id);
   const { adapter } = yield* harnessOf(harness);
-  const failed = view.steps.filter(({ state }) => state === "failed").map((step): string => step.id);
-  if (!driven) yield* refuseJudged(adapter, document.launch.graph, { home, runDir: inRun(yield* dirOf(id)).seen, starts: (step) => failed.includes(step), isQuiet: true });
+  const again = wouldRetry(document);
+  const starting = view.steps.filter(({ id: step, state }) => state === "failed" || (state === "partial" && again.includes(step))).map((step): string => step.id);
+  if (!driven) yield* refuseJudged(adapter, document.launch.graph, { home, runDir: inRun(yield* dirOf(id)).seen, starts: (step) => starting.includes(step), isQuiet: true });
   return receiptOf(yield* tellRun(id, { do: "retry", ...(request.whole === true ? { whole: true } : {}), ...revisionOf(request) }));
 });
 
