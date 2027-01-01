@@ -92,7 +92,7 @@ function makeCase(seed: number, at: number): { readonly graph: JsonObject; reado
 /** The same case behind a choice: a step that `where` takes away, whose value nobody gives, and a text that `by` brings in. */
 function chosen(made: ReturnType<typeof makeCase>): ReturnType<typeof makeCase> {
   const nodes = [...made.graph["nodes"] as JsonObject[],
-    { id: "gone", type: "gate", wait: { every_s: 1, timeout_s: 9, until_argv: ["/usr/bin/test", "{run.nobody}"] }, where: { param: "size", in: ["l"] } },
+    { id: "gone", type: "gate", wait: { every_s: 1, timeout_s: 9, until_argv: ["/bin/test", "{run.nobody}"] }, where: { param: "size", in: ["l"] } },
     { id: "patched", type: "echo", output: "plain", by: { size: { s: { output: "colour {run.colour}" } } } }];
   const values = { ...made.values, colour: "blue" };
   const params = { size: { kind: "tune", domain: ["s", "l"], default: "s" }, nobody: { kind: "pin" }, ...Object.fromEntries(Object.keys(values).map((key) => [key, { kind: "pin" }])) };
@@ -179,7 +179,7 @@ test("a graph file keeps its echo output as written and refuses a check argv it 
   assert.ok("run" in saved, "refused" in saved ? saved.refused.error : "");
   assert.equal((saved.run.launch.graph["nodes"] as JsonObject[])[0]?.["output"], "said v");
 
-  const gate = { name: "argv", nodes: [{ id: "g", type: "gate", wait: { every_s: 1, timeout_s: 10, until_argv: ["/usr/bin/test", "-f", "{run.x}"] } }] };
+  const gate = { name: "argv", nodes: [{ id: "g", type: "gate", wait: { every_s: 1, timeout_s: 10, until_argv: ["/bin/test", "-f", "{run.x}"] } }] };
   const refused = open(gate, opening({ runContext: { x: "/tmp/x" } }), host);
   assert.ok("refused" in refused, "a graph file filled a check's argv");
   assert.equal(refused.refused.errorType, "unbound_run_ref");
@@ -187,7 +187,7 @@ test("a graph file keeps its echo output as written and refuses a check argv it 
   const filled = open(gate, opening({ runContext: { x: "/tmp/x" }, everyText: true }), host);
   assert.ok("run" in filled, "refused" in filled ? filled.refused.error : "");
   const wait = ((filled.run.launch.graph["nodes"] as JsonObject[])[0]?.["wait"] ?? {}) as JsonObject;
-  assert.deepEqual(wait["until_argv"], ["/usr/bin/test", "-f", "/tmp/x"]);
+  assert.deepEqual(wait["until_argv"], ["/bin/test", "-f", "/tmp/x"]);
 });
 
 test("a graph that includes a saved graph fills the saved steps only, and leaves its own steps as written", () => {

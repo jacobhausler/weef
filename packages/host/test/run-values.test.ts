@@ -98,7 +98,7 @@ test("a graph file that includes a saved graph fills the saved steps only, and i
     include: [{ as: "sub", use: "sub" }],
     nodes: [
       { id: "own", type: "echo", output: "own {run.x}" },
-      { id: "g", type: "gate", by: { size: { s: { wait: { every_s: 1, timeout_s: 10, until_argv: ["/usr/bin/test", "-f", "{run.f}"] } } } } },
+      { id: "g", type: "gate", by: { size: { s: { wait: { every_s: 1, timeout_s: 10, until_argv: ["/bin/test", "-f", "{run.f}"] } } } } },
     ],
   });
   const refused = await at.weef("run", mixed, "--values", '{"x":"v","f":"/tmp/x"}', "--dry-run");
@@ -112,7 +112,7 @@ test("a saved graph's check argv is filled once, and a graph file's stays refuse
   const file = at.file("cs.json", {
     name: "cs",
     run_context: { required: ["x"] },
-    nodes: [{ id: "g", type: "gate", wait: { every_s: 1, timeout_s: 10, until_argv: ["/usr/bin/test", "-f", "{run.x}"] } }],
+    nodes: [{ id: "g", type: "gate", wait: { every_s: 1, timeout_s: 10, until_argv: ["/bin/test", "-f", "{run.x}"] } }],
   });
   await at.ok("save", "cs", file);
   const validated = await at.ok("validate", "--from", "cs");
@@ -249,7 +249,7 @@ test("a key the harness refuses anyway is refused at once, before any value is a
     run_context: { required: ["a"] },
     nodes: [
       { id: "e", type: "agent", goal: "use {run.a}" },
-      { id: "g", type: "gate", after: ["e"], wait: { every_s: 1, timeout_s: 10, until_argv: ["/usr/bin/test", "-f", "{run.a}"] } },
+      { id: "g", type: "gate", after: ["e"], wait: { every_s: 1, timeout_s: 10, until_argv: ["/bin/test", "-f", "{run.a}"] } },
     ],
   });
   const unfilled = await at.weef("run", argv, "--dry-run");
