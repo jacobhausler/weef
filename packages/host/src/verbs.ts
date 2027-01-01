@@ -14,6 +14,7 @@ import { runOf as runOfLane } from "./lanes.ts";
 import { amending, diskHere, envOf, judged, startable, refusedBy, refuseFolded, refuseJudged, refuseUnserved, started, sourceIn, type Launch } from "./launch.ts";
 import { cardOf, everySaved, inEntry, keep, nameOf, savedGraph, tagsOf, turnLimitWarning, whole, type Source } from "./library.ts";
 import { hasRead, unheard } from "./news.ts";
+import { textFates } from "./notes.ts";
 import { graphOf, patched } from "./patch.ts";
 import { Refused } from "./refused.ts";
 import type { Request } from "./request.ts";
@@ -173,8 +174,12 @@ const checkOf = (source: Source, request: Request) => Effect.gen(function* () {
 const shown = (id: string, { detail }: Request, { owner }: Caller, codeOf: (status: Status) => Reply["code"] = () => 0): Effect.Effect<Reply, Refused> => Effect.gen(function* () {
   const dir = yield* dirOf(id);
   const { status, document } = yield* runOf(id);
+  const adapter = (yield* Effect.orElseSucceed(harnessOf(status.about.harness), () => undefined))?.adapter;
+  const fates = yield* Effect.scoped(Effect.map(openStore(dir, { readOnly: true }),
+    (store) => Object.fromEntries(status.view.steps.map((step) => [step.id, textFates(store, adapter, dir, step)]))));
+  // Last: who is refused here has read nothing.
   yield* hasRead(owner, dir, status.view.notices);
-  return { said: detail === true ? detailed(status, dir, document) : brief(status, dir, document), code: codeOf(status) };
+  return { said: detail === true ? detailed(status, dir, document, fates) : brief(status, dir, document, fates), code: codeOf(status) };
 });
 
 /** Until a run is over or asks something: for its owner also a failed step he has not heard of, and a run that no process drives is

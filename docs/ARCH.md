@@ -209,6 +209,7 @@ Section 4 says where a thing is decided, and section 5 which test guards it. The
 | Word | Meaning |
 |---|---|
 | **WOF** | one workflow graph, as JSON, in the `wf/1` grammar |
+| **mark** | the number of a kept text in front of it, with a short digest of its run, number and words, `[note 7 a1b2c3]`, by which its place in a transcript is found |
 | **node** | one step: an agent, a gate, an echo, a join, or an `exec`, which runs one fixed command and no model |
 | **run** | one execution of one WOF, kept as one JSON document |
 | **launch** | the settings a run starts with and keeps |
@@ -260,6 +261,7 @@ An adapter says how its program is started and what its output means. What only 
 | who asks: an agent, a command or a check of a run, or somebody else | `asker.ts` |
 | who hears of what, and when | `news.ts`, and `tell.ts` for a session that can be spoken to |
 | how a text gets to an agent | `steer.ts` |
+| whether an agent read it | `notes.ts` |
 | one graph for each of many items | `dispatch.ts` |
 | the saved graphs, and those that ship in `packages/host/library/` | `library.ts` |
 | what a program that draws the runs can look at | `watch.ts` |
@@ -271,6 +273,7 @@ An adapter says how its program is started and what its output means. What only 
 | An agent outlives its driver, and none is started twice | `host.system.ts`: `an-agent-starts-once`, `rounds.test.ts` |
 | Its owner hears each piece of news, once, whether he asks or is told | `host.system.ts`: `news-is-told-once`, `always-finishes`; `talk.test.ts` |
 | A text to a step is read once | `host.system.ts`: `always-finishes`; `talk.test.ts` |
+| No text is called read that no model saw, and none unread that one did | `prop-text-read.test.ts` |
 | What a command left in the background lives on, and a command at work does not | `cli.test.ts`, `exec.test.ts` |
 | The command of an `exec` step and the check of a gate run only when somebody allowed exactly that one | `exec.test.ts`, `cli.test.ts`, `mcp.test.ts` |
 | A check gets the variables that the yes to it names, and a later yes takes none away | `approve-env.test.ts` |

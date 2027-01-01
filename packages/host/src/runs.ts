@@ -5,6 +5,7 @@ import * as Effect from "effect/Effect";
 import * as Result from "effect/Result";
 import { view, outputs, trace, type Run, type StepView, type View } from "@weefco/weef-core";
 import { inRun, nodeFile, runDirOf, runIds, runsRoot } from "./places.ts";
+import { unreadIn, type TextLine } from "./notes.ts";
 import { isObject } from "./json.ts";
 import { because, Refused } from "./refused.ts";
 import { isDriven, openStore, type About, type Store } from "./store.ts";
@@ -123,6 +124,8 @@ type StepLine = {
   readonly errorClass?: string;
   readonly error?: string;
   readonly items?: { readonly done: number; readonly total: number };
+  /** Texts that an agent of the step is not known to have read: their first 200 characters, whether that is known, and of a fan-out which items. */
+  readonly unread?: ReturnType<typeof unreadIn>;
 };
 
 type Question = { readonly gate: string; readonly question?: string; readonly options?: readonly string[]; readonly default?: string; readonly dueAtMs?: number };
@@ -174,7 +177,7 @@ export const wordOf = ({ state, view }: Status): Brief["status"] => {
   return isIn("asking") ? "held" : state === "interrupted" ? state : "running";
 };
 
-export function brief(status: Status, dir: string, document: Run): Brief {
+export function brief(status: Status, dir: string, document: Run, fates: Readonly<Record<string, readonly TextLine[]>> = {}): Brief {
   const { run, about: { harness, owner, laneKey, team }, view, revision } = status;
   const result = status.state === "over" ? resultOf(document, dir) : undefined;
   const lineOf = (step: StepView): StepLine => ({
@@ -187,6 +190,7 @@ export function brief(status: Status, dir: string, document: Run): Brief {
     ...("errorClass" in step && step.errorClass !== undefined ? { errorClass: step.errorClass } : {}),
     ...("error" in step && step.error !== undefined ? { error: step.error } : {}),
     ...(step.items === undefined ? {} : { items: { done: step.items.filter(({ state }) => state === "done").length, total: step.items.length } }),
+    ...(unreadIn(fates[step.id]).length === 0 ? {} : { unread: unreadIn(fates[step.id]) }),
   });
   const questions = view.steps.flatMap((step): Question[] => step.state !== "asking" ? [] : [{
     gate: step.id, ...(step.question === undefined ? {} : { question: step.question }), ...(step.options === undefined ? {} : { options: step.options }),
@@ -206,17 +210,17 @@ export function brief(status: Status, dir: string, document: Run): Brief {
 
 /** A run in full, with what each step that has an output answered, in the shape of a reply. `about.values` and `about.seed`
  *  stay in the store, for a later graph of the run; a reply omits them. */
-export function detailed(status: Status, dir: string, document: Run) {
+export function detailed(status: Status, dir: string, document: Run, fates: Readonly<Record<string, readonly TextLine[]>> = {}) {
   const { about: { values: _values, seed: _seed, ...about } } = status;
   const printed = outputs(document);
   return {
     ...status, ...timesOf(status.view, dir),
     view: {
       ...status.view,
-      steps: status.view.steps.map((step) => {
-        if (!printed.has(step.id)) return step;
-        return { ...step, ...answerOf(printed.get(step.id), nodeFile(dir, step.id)) };
-      }),
+      steps: status.view.steps.map((step) => ({
+        ...step, ...(printed.has(step.id) ? answerOf(printed.get(step.id), nodeFile(dir, step.id)) : {}),
+        ...(unreadIn(fates[step.id]).length === 0 ? {} : { unread: unreadIn(fates[step.id]) }),
+      })),
     },
     about,
   };

@@ -61,6 +61,23 @@ export function billsOf(home: string, sessions: readonly string[]): ReadonlyMap<
   }
 }
 
+/** How a request begins that a compaction says once more, because the agent that had it was still at work on it. */
+const RESTATED = "[STILL IN PROGRESS — this is the active request";
+
+/** The messages that were said to this session, in their order, each with whether a reply of the model came after it, or nothing when the
+ *  books cannot be read. One without a reply ends where it says older requests once more, as the agent had those before. That can be behind
+ *  a summary, or in `api_content` alone. */
+export function readIn(session: string, home: string): readonly { readonly text: string; readonly replied: boolean }[] | undefined {
+  let db: DatabaseSync | undefined;
+  try {
+    db = opened(join(home, "state.db"));
+    return db?.prepare(`SELECT COALESCE(content, '') || char(10) || COALESCE(api_content, '') AS text,
+      id < (SELECT MAX(id) FROM messages WHERE session_id = ? AND role = 'assistant' AND (COALESCE(display_kind, '') = '' OR COALESCE(tool_calls, '') <> '')) AS replied
+      FROM messages WHERE session_id = ? AND role = 'user' ORDER BY id`).all(session, session)
+      .map(({ text, replied }) => ({ text: replied === 1 ? String(text) : String(text).split(RESTATED, 1).join(""), replied: replied === 1 }));
+  } catch { return undefined; } finally { db?.close(); }
+}
+
 type Row = Readonly<Record<string, unknown>>;
 
 /** Rows of a store, and none when there is no store, or it is busy or has another shape. */
