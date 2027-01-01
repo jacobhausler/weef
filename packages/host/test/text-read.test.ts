@@ -359,7 +359,7 @@ test("a text is read when its round ended with an error of the model and no turn
 });
 
 test("a text in a prompt that got no reply is unread without a way to read the books, though another item answered", async () => {
-  const at = oracled({ "f#0": { error: "503: overloaded" }, "f#1": { waitsFor: "y" } }, "support/oracle-no-talk-adapter.ts");
+  const at = oracled({ "f#0": { silent: true, error: "503: overloaded" }, "f#1": { waitsFor: "y" } }, "support/oracle-no-talk-adapter.ts");
   const run = await at.start([{ id: "g", type: "gate", question: "Go?", options: ["yes"] }, agent("f", { after: ["g"], goal: "do {item}", fanout: { items: ["x", "y"] } })], {}, { item_concurrency: 1 });
   await until(async () => (await at.show(run)).status as string, (state) => state === "held");
   assert.equal((await at.steer(run, "f", "for every item")).delivered, false);
@@ -447,6 +447,18 @@ test("a text that an older weef sent once more without its mark, in a new conver
   at.go("a");
   await at.over(run);
   assert.deepEqual((await at.show(run)).steps.a.unread, [{ text: "check the plan", fate: "unknown" }, { text: "two\nlines", fate: "unknown" }]);
+});
+
+test("without a way to read the books a text is not known when the reply to it broke off, and unread when the request was refused", async () => {
+  const at = oracled({ "words#0": { error: "terminated" }, "silent#0": { breaks: "stream disconnected" }, "refused#0": { refused: "503: overloaded" } }, "support/oracle-no-talk-adapter.ts");
+  const steps = ["words", "silent", "refused"];
+  const run = await at.start([{ id: "g", type: "gate", question: "Go?", options: ["yes"] }, ...steps.map((id) => agent(id, { after: ["g"] }))]);
+  await until(async () => (await at.show(run)).status as string, (state) => state === "held");
+  for (const step of steps) await at.steer(run, step, "check the plan");
+  await at.ok("release", run, "g", "yes");
+  await at.over(run);
+  const shown = (await at.show(run)).steps;
+  assert.deepEqual(steps.map((step) => shown[step].unread), ["unknown", "unknown", "unread"].map((fate) => [{ text: "check the plan", fate }]));
 });
 
 function rngOf(seed: number): () => number {

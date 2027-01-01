@@ -131,6 +131,13 @@ test("a reply that was cut off at the output limit says so, and how many tokens 
   assert.deepEqual(heard.turns.map((turn) => turn.answered), [true]);
 });
 
+test("a reply that broke off keeps its words in a turn that is not answered, and a refused request has a turn without any", () => {
+  const turnsOf = (content: readonly object[], errorMessage: string): unknown => adapter.hear({ stdout: JSON.stringify({ type: "message_end", message: { role: "assistant", content, stopReason: "error", errorMessage, usage: {} } }), stderr: "" })
+    .turns.map(({ answered, parts }) => [answered, parts]);
+  assert.deepEqual(turnsOf([{ type: "text", text: "Let me" }], "terminated"), [[false, [{ kind: "text", text: "Let me" }]]]);
+  assert.deepEqual(turnsOf([], "503: overloaded"), [[false, []]]);
+});
+
 test("what the call that made a summary used counts for the tokens of the round, and not for its input", () => {
   const heard = adapter.hear({ stdout: text("pi-full"), stderr: "" });
   const replies = heard.turns.filter((turn) => turn.role === "assistant");

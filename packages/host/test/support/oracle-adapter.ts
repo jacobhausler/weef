@@ -25,9 +25,10 @@ export default {
     const end = lines.find(({ type }) => type === "end");
     const failed = typeof end?.["error"] === "string";
     const turns: Turn[] = lines.flatMap((line): Turn[] => line["type"] === "reply"
-      ? [{ role: "assistant", parts: line["tool"] === true ? [{ kind: "toolCall" }] : [{ kind: "text", text: String(line["text"] ?? "ok") }], answered: !failed, inputTokens: 0 }] : []);
+      ? [{ role: "assistant", parts: line["tool"] === true ? [{ kind: "toolCall" }] : line["text"] === "" ? [] : [{ kind: "text", text: String(line["text"] ?? "ok") }], answered: !failed, inputTokens: 0 }] : []);
     return {
       turns, ...(typeof session === "string" ? { session } : {}),
+      ...(end?.["broke"] === true ? { brokeOff: true as const } : {}),
       ...(end === undefined ? {} : { end: failed ? { kind: "model-error" as const, detail: String(end["error"]) } : "complete" as const }),
     };
   },

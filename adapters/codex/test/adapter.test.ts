@@ -158,6 +158,14 @@ test("a 401 names the login command and keeps what the harness said", () => {
   assert.deepEqual(heard.end, { kind: "model-error", detail: "not logged in: run codex login (unexpected status 401 Unauthorized: Invalid API key)", cause: "login" });
 });
 
+test("a reply that broke off is said, as it has no turn, and a request that was refused or never sent is none", () => {
+  const isSaid = (message: string): boolean | undefined => adapter.hear({ stdout: JSON.stringify({ type: "turn.failed", error: { message } }), stderr: "" }).brokeOff;
+  assert.equal(isSaid("stream disconnected before completion: stream closed before response.completed"), true);
+  for (const message of ["stream disconnected before completion: error sending request for url (http://127.0.0.1:1/v1/responses)", "unexpected status 503 Service Unavailable: overloaded", "exceeded retry limit, last status: 429 Too Many Requests"]) {
+    assert.equal(isSaid(message), undefined, message);
+  }
+});
+
 test("an MCP tool call's result keeps the text of its content blocks", () => {
   const tool = adapter.hear({ stdout: file("mcp.jsonl"), stderr: "" }).turns.find((turn) => turn.role === "tool");
   assert.deepEqual(tool?.parts, [{ kind: "text", text: "poked" }]);

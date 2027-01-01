@@ -35,10 +35,13 @@ record("user", prompt);
 if (entry.holds) setInterval(() => {}, 1 << 30);
 else {
   const waits = entry.waitsFor === undefined ? [] : Array.isArray(entry.waitsFor) ? entry.waitsFor : [entry.waitsFor];
+  // Its reply broke off: there is no turn for what there was of it, which only its books have.
+  if (entry.breaks !== undefined) { record("assistant", "o"); say({ type: "end", error: entry.breaks, broke: true }); process.exit(1); }
   for (const name of waits.length === 0 ? [undefined] : waits) {
     if (name !== undefined) while (!existsSync(join(dir, `${name}.go`))) await sleep(20);
-    say({ type: "reply", text: "ok", ...(entry.tool === true ? { tool: true } : {}) });
-    record("assistant", "ok");
+    // One that is `silent` has a turn without a word of the model for a request that failed.
+    say({ type: "reply", text: entry.silent === true ? "" : "ok", ...(entry.tool === true ? { tool: true } : {}) });
+    if (entry.silent !== true) record("assistant", "ok");
   }
   if (entry.error !== undefined) { say({ type: "end", error: entry.error }); process.exit(1); }
   say({ type: "end" });

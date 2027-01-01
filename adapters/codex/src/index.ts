@@ -64,6 +64,9 @@ const failure = (error: unknown): ChildDeath => {
   return { kind: "model-error", detail: words, ...(isAtLimit ? { cause: "quota" as const } : status === undefined ? {} : { cause: status }) };
 };
 
+/** How Codex begins the error of a connection that was lost with a reply under way. It says the same of a request that it could not send. */
+const BROKE_OFF = /^stream disconnected before completion: (?!error sending request)/u;
+
 /** A count of the whole thread so far, whose input includes what came from the cache. */
 const usedOf = (usage: Readonly<Record<string, unknown>>): Used => {
   const input = num(usage.input_tokens);
@@ -134,7 +137,10 @@ const hear = ({ stdout }: Printed): Heard => {
     if (type === "turn.failed") end = failure(event.error);
   }
   flush();
-  return { ...(session === undefined ? {} : { session }), turns, ...(total === undefined ? {} : { total }), ...(end === undefined ? {} : { end }) };
+  return {
+    ...(session === undefined ? {} : { session }), turns, ...(total === undefined ? {} : { total }), ...(end === undefined ? {} : { end }),
+    ...(typeof end === "object" && end.kind === "model-error" && BROKE_OFF.test(end.detail) ? { brokeOff: true } : {}),
+  };
 };
 
 const adapter = { name: "codex", home: "CODEX_HOME", program: { name: "codex", install: "install Codex: https://developers.openai.com/codex/cli" }, refuse, start, hear, used, keepsMaxTurns: false, session: { env: "CODEX_THREAD_ID", meta: "threadId" } } satisfies Adapter;

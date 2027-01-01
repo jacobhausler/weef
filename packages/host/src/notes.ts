@@ -64,8 +64,8 @@ export function textFates(store: Store, adapter: Adapter | undefined, dir: strin
     if (first < 0 && !live) return "unread";
     // It went out with its mark and no reply is known to have come after it.
     if (read !== undefined) return said.includes(undefined) ? "unknown" : "unread";
-    // Without books only the rounds can say: no reply in them from the one that carried it on is none at all.
-    return live || mine.slice(first).some(({ replied }) => replied) ? "unknown" : "unread";
+    // Without books only the rounds can say: no reply in them from the one that carried it on, not even one that broke off, is none at all.
+    return live || mine.slice(first).some(({ replied, brokeOff }) => replied || brokeOff) ? "unknown" : "unread";
   };
   return texts.map(({ nth, body }) => {
     if (step.items === undefined) return { text: body, fate: fateOf(nth, body, () => true) };

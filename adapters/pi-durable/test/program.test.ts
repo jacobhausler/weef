@@ -479,6 +479,27 @@ test("a connection cut in the middle of a reply is tried again", async () => {
   }
 });
 
+test("a text is not known to be read when the connection was cut in the middle of the reply to it, and unread when the request was refused", async () => {
+  const server = await serve((chat, _call, res) => {
+    if (JSON.stringify(chat.messages).includes("Do refused.")) { answer(res, { error: 503, body: JSON.stringify({ error: { message: "overloaded" } }) }); return; }
+    res.writeHead(200, { "content-type": "text/event-stream" });
+    res.write(`data: ${JSON.stringify({ id: "chatcmpl-1", object: "chat.completion.chunk", created: 1, model: "test", choices: [{ index: 0, delta: { role: "assistant", content: "Let me" }, finish_reason: null }] })}\n\n`);
+    setTimeout(() => { res.socket?.resetAndDestroy(); }, 50);
+  });
+  try {
+    const at = homeOf(server.url);
+    const steps = ["cut", "refused"];
+    const run = await at.run([{ id: "g", type: "gate", question: "Go?", options: ["yes"] }, ...steps.map((id) => agent(id, { after: ["g"] }))], "--model", "openai-compatible/test");
+    await at.ok("wait", run);
+    for (const step of steps) await at.ok("steer", run, step, "check the plan");
+    await at.ok("release", run, "g", "yes");
+    const { out } = await at.weef("wait", run);
+    assert.deepEqual(steps.map((step) => out.steps[step].unread), [[{ text: "check the plan", fate: "unknown" }], [{ text: "check the plan", fate: "unread" }]]);
+  } finally {
+    await server.close();
+  }
+});
+
 test("a reply the model cut off at its output limit is a model error, like the Pi adapter's", async () => {
   const server = await serve((_chat, _call, res) => {
     answer(res, { text: "{\"ok\":", finish: "length", output: 77 });

@@ -168,6 +168,9 @@ export type Heard = {
    *  again gets past. `limit` is for a harness that says itself that it asks nothing until a limit is over, with the end of it in
    *  `untilMs` when it names one: the step waits for that. Words in `detail` can go before a status. */
   readonly end?: "complete" | ChildDeath;
+  /** The connection was lost when the model may have begun its reply, and no turn says so: a harness that has something of such a reply
+   *  gives it as a turn that is not `answered`, and leaves this out. */
+  readonly brokeOff?: true;
   /** What of its stderr says why it died, for a harness that writes other things there too. Left out, all of it does. */
   readonly complaint?: string;
 };
