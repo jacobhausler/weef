@@ -350,7 +350,7 @@ test("a session that looks while a teller has the run keeps its mark to be told 
   const inbox = async (): Promise<string> => ((await at.say("inbox", "--owner", at.named(CHAT))).out as unknown as { readonly text: string }).text;
   await until("a mark for the session", () => existsSync(mail));
   // Another teller has the run now: this look can tell nothing, and the mark must stand where the next look finds it.
-  const duty = new DatabaseSync(join(String(at.env["WEEF_HOME"]), "runs", run, "teller.sqlite"), { timeout: 0 });
+  const duty = new DatabaseSync(join(String(at.env["WEEF_HOME"]), "runs", run, "teller.sqlite"), { timeout: 10_000 });
   duty.exec("BEGIN EXCLUSIVE");
   t.after(() => { duty.close(); });
   assert.equal(await inbox(), "");
