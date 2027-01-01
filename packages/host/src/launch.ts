@@ -5,7 +5,7 @@ import * as Effect from "effect/Effect";
 import * as Result from "effect/Result";
 import { agentLaunchOf, hostEnv, localFiles, open, toGraph, validate, view, type Opening, type Run, want } from "@weefco/weef-core";
 import type { Adapter, Judging } from "./adapter.ts";
-import { allowedIn } from "./approval.ts";
+import { allowedIn, type Yes } from "./approval.ts";
 import { capOf, readConfig } from "./config.ts";
 import { RUN_ENV, SEAT_ENV, startDriver } from "./driver.ts";
 import { harnessOf, homeNow } from "./harnesses.ts";
@@ -33,8 +33,8 @@ export type Launch = {
   readonly team?: string | undefined;
   /** The session that is told of the run. */
   readonly owner?: string | undefined;
-  /** The ids of the commands that somebody has allowed it. */
-  readonly approve?: readonly string[] | undefined;
+  /** The commands that somebody has allowed it. */
+  readonly approve?: Yes | undefined;
 };
 
 type No = Extract<ReturnType<typeof open>, { readonly refused: unknown }>["refused"];

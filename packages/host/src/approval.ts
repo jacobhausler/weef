@@ -8,10 +8,13 @@ import { Refused } from "./refused.ts";
 /** What every command gets of the variables here; the last two say which run it is of. */
 const GIVEN = ["PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "TZ", "WEEF_RUN_DIR", "WEEF_RUN_ID"];
 
+/** A yes to commands, by their ids. `env` names the variables that the checks among them get, in place of all there are. */
+export type Yes = { readonly ids: readonly string[]; readonly env?: readonly string[] };
+
 type Asked = { readonly argv: readonly string[]; readonly cwd?: string; readonly env?: readonly string[]; readonly stdin?: string; readonly check?: boolean };
 
 /** A command as somebody allows it; anything else in it makes it another one, with another id. */
-type Allowed = {
+export type Allowed = {
   readonly id: string;
   readonly argv: readonly string[];
   /** In the run dir. */
@@ -31,7 +34,7 @@ export function allowedAs({ argv, cwd = "", env = [], stdin = "" }: Asked): Allo
 }
 
 /** What a check gets in place of a list: all variables there are, as a graph cannot name those it needs. */
-const ALL = "*";
+export const ALL = "*";
 
 /** The command that a step of a graph runs, or nothing for one that runs none. */
 function askedBy(step: Readonly<Record<string, unknown>>): Asked | undefined {
@@ -75,10 +78,11 @@ const question = ({ argv, cwd, env = [], stdin = "", steps }: Open, graph: strin
 
 const words = (value: unknown): readonly string[] => Array.isArray(value) ? value.filter((word): word is string => typeof word === "string") : [];
 
-/** The commands of a graph, for its run to keep; `said` has the ids whoever asks allows, `isKept` those the run has a yes to. */
+/** The commands of a graph that this yes is to, for its run to keep. Refused while one of the others has none: `isKept` knows those that the
+ *  run has a yes to. */
 export function allowedIn(
   graph: Run["launch"]["graph"],
-  said: readonly string[] = [],
+  { ids, env }: Yes = { ids: [] },
   isKept: (id: string) => boolean = () => false,
 ): Result.Result<readonly Allowed[], Refused> {
   const commands = new Map<string, Open>();
@@ -96,9 +100,9 @@ export function allowedIn(
     else same.steps.push(step);
   }
   const all = [...commands.values()];
-  const open = all.filter(({ id }) => !said.includes(id) && !isKept(id)).map((one) => ({ approve: one.id, steps: one.steps, asks: question(one, String(graph["name"] ?? "")), argv: one.argv, check: one.check === true }));
+  const open = all.filter(({ id }) => !ids.includes(id) && !isKept(id)).map((one) => ({ approve: one.id, steps: one.steps, asks: question(one, String(graph["name"] ?? "")), argv: one.argv, check: one.check === true }));
   if (open.length > 0) {
     return Result.fail(new Refused(`nobody has allowed this yet: ${open.map(({ asks }) => asks).join("; ")}. Nothing was written`, 2, NEEDED, { commands: open }));
   }
-  return Result.succeed(all.map(allowedAs));
+  return Result.succeed(all.filter(({ id }) => ids.includes(id)).map((one) => env === undefined || one.check !== true ? allowedAs(one) : { ...allowedAs(one), env: variablesOf(env) }));
 }

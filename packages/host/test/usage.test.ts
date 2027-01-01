@@ -43,6 +43,7 @@ test("weef <verb> --help shows the words and options of that verb, and none of a
   assert.equal(run.code, 0, run.stderr);
   assert.match(run.stdout, /^weef run <graph\.json>/mu);
   assert.match(run.stdout, /--approve <ids>/u);
+  assert.match(run.stdout, /--approve-env <names>/u);
   assert.match(run.stdout, /--dry-run/u);
   assert.doesNotMatch(run.stdout, /--items/u);
   const list = await said(at, ["list", "--help"]);

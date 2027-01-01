@@ -16,10 +16,12 @@ weef is no sandbox. It runs your harness and lets its agents work with your righ
   environment.
 - A graph is code: read it before you run one you did not write. The commands of its `exec` steps and the checks of its gates are
   shown, with the `--approve` that allows each, and need a yes before the run starts: a person at a shell gives it there, and an
-  MCP client is asked to put it to one. The yes is to exactly that command: its arguments, its folder, its input and the names of
-  its variables. Change any of them and the run needs a new yes. What stands in a script that the command starts is not part of
-  it. The yes is a question and no wall: any process that can run weef can give it, and an agent with a shell can run any command
-  itself.
+  MCP client is asked to put it to one. The yes is to exactly that command: its arguments, its folder, its input and the
+  names of its variables. Change any of them and the run needs a new yes. A graph cannot name the variables of a check, so a
+  check gets every one there is, keys included. With `--approve-env <names>` beside the yes it gets those, and what every
+  command gets: `PATH`, `HOME`, `TMPDIR`, `LANG`, `LC_ALL`, `TZ`, and what weef and the adapter set for the commands of a
+  run. A later yes can only add to them. What stands in a script that the command starts is not part of the yes. The yes is
+  a question and no wall: any process that can run weef can give it, and an agent with a shell can run any command itself.
 - `read_only` holds as far as the harness holds it. Claude Code gets `--tools Read,Grep,Glob` and `--strict-mcp-config`, Codex
   runs in its read-only sandbox without your `config.toml`, Pi gets `--tools read,grep,find,ls`, and Hermes Agent is kept to
   reading by a plugin that is not part of this repository, hermes-workflows from its version 3.0 on. The adapter asks for it

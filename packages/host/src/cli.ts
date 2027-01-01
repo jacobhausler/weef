@@ -6,7 +6,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Schema from "effect/Schema";
 import { parseGraph } from "@weefco/weef-core";
-import { NEEDED } from "./approval.ts";
+import { NEEDED, type Yes } from "./approval.ts";
 import { sessionThatAsks } from "./harnesses.ts";
 import { isObject, type Json } from "./json.ts";
 import type { CallOf } from "./adapter.ts";
@@ -139,6 +139,12 @@ const requestOf = ({ verb, rest, given }: Words): Effect.Effect<Request, Refused
   };
 });
 
+/** The yes that came with the call. It is no part of a request, which an agent may write. */
+const yesOf = ({ approve, "approve-env": env }: Words["given"]): Effect.Effect<Yes | undefined, Refused> => {
+  if (approve === undefined) return env === undefined ? Effect.succeed(undefined) : Effect.fail(new Refused("--approve-env names the variables of the checks that --approve allows, and there is no --approve"));
+  return Effect.succeed({ ids: approve.split(","), ...(env === undefined ? {} : { env: env.split(",").filter((name) => name !== "") }) });
+};
+
 const requestIn = (text: string): Effect.Effect<Request, Refused> =>
   Effect.mapError(Schema.decodeUnknownEffect(Schema.fromJsonString(Request), { onExcessProperty: "error" })(text), (why) => new Refused(`that is no request: ${why.message}`));
 
@@ -180,6 +186,7 @@ const main: Effect.Effect<number, Refused> = Effect.gen(function* () {
     yield* print(said);
     return said.refused === undefined ? 0 : 4;
   }
+  const approve = yield* yesOf(asked.given);
   const owner = asked.given.owner ?? (yield* sessionThatAsks());
   if (asked.verb === "inbox") {
     const { inbox } = yield* Effect.promise(() => import("./news.ts"));
@@ -197,7 +204,7 @@ const main: Effect.Effect<number, Refused> = Effect.gen(function* () {
     return code;
   }
   const { perform } = yield* Effect.promise(() => import("./verbs.ts"));
-  const { said, code } = yield* perform(request, { owner, approve: asked.given.approve?.split(",") });
+  const { said, code } = yield* perform(request, { owner, approve });
   yield* print(said);
   return code;
 });

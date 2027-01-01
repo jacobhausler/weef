@@ -9,6 +9,7 @@ import * as Effect from "effect/Effect";
 import * as Result from "effect/Result";
 import type * as Scope from "effect/Scope";
 import { STORED_VERSION, UnreadableDocument, readRun, unreadableFrom, type Command, type Run } from "@weefco/weef-core";
+import { variablesOf, type Allowed } from "./approval.ts";
 import { isObject } from "./json.ts";
 import { inRun, makeDir } from "./places.ts";
 import { Refused } from "./refused.ts";
@@ -69,9 +70,10 @@ export type Store = {
   /** Whether the conversation of a key has had a text. */
   readonly isHad: (text: number, key: string) => boolean;
   readonly markHad: (text: number, key: string) => void;
-  /** Keeps a yes to these commands of `exec` steps, by their ids, with what a person was shown. */
-  readonly allow: (commands: readonly { readonly id: string }[]) => void;
-  readonly isAllowed: (id: string) => boolean;
+  /** Keeps a yes to these commands, by their ids, with what a person was shown. A second yes to one can only add variables. */
+  readonly allow: (commands: readonly Allowed[]) => void;
+  /** The names of the variables that a command is allowed, or nothing when nobody has allowed it. */
+  readonly variablesFor: (id: string) => readonly string[] | undefined;
   /** Another number whenever another process has written since this store was opened. */
   readonly version: () => number;
 };
@@ -92,7 +94,7 @@ CREATE TABLE IF NOT EXISTS allowed (id TEXT PRIMARY KEY, body TEXT NOT NULL);`;
 const BUSY_MS = 10_000;
 
 /** Makes the folder of a new run with its store in it. It gets its name last, so all of it is there or no run is. */
-export function createStore(dir: string, about: About, run: Run, allowed: readonly { readonly id: string }[]): void {
+export function createStore(dir: string, about: About, run: Run, allowed: readonly Allowed[]): void {
   const making = `${dir}.new`;
   makeDir(making);
   try {
@@ -207,13 +209,17 @@ function storeOver(dir: string, db: DatabaseSync): Store {
   const taken = db.prepare("DELETE FROM command WHERE id = ?");
   const sent = db.prepare("SELECT 1 FROM sent WHERE notice = ?");
   const mark = db.prepare("INSERT INTO sent VALUES (?) ON CONFLICT DO NOTHING");
-  const allow = db.prepare("INSERT INTO allowed VALUES (?, ?) ON CONFLICT DO NOTHING");
-  const allowed = db.prepare("SELECT 1 FROM allowed WHERE id = ?");
+  const allow = db.prepare("INSERT INTO allowed VALUES (?, ?) ON CONFLICT (id) DO UPDATE SET body = excluded.body");
+  const allowed = db.prepare("SELECT body FROM allowed WHERE id = ?");
   const keep = db.prepare("INSERT INTO text (step, body) VALUES (?, ?)");
   const texts = db.prepare("SELECT text.nth, body, prompt FROM text LEFT JOIN had ON had.nth = text.nth AND had.key = ? WHERE step = ? ORDER BY text.nth");
   const had = db.prepare("SELECT 1 FROM had WHERE nth = ? AND key = ?");
   const have = db.prepare("INSERT INTO had VALUES (?, ?, ?) ON CONFLICT DO NOTHING");
   const version = db.prepare("PRAGMA data_version");
+  const variablesFor = (id: string): readonly string[] | undefined => {
+    const row = allowed.get(id);
+    return row === undefined ? undefined : (JSON.parse(String(row["body"])) as Allowed).env;
+  };
   const waiting = (): readonly Command[] => left.all().map((row) => JSON.parse(String(row["body"])) as Command);
   const load = (): Result.Result<Run | undefined, Refused> => {
     const row = read.get();
@@ -267,8 +273,10 @@ function storeOver(dir: string, db: DatabaseSync): Store {
     },
     isHad: (text, key) => had.get(text, key) !== undefined,
     markHad: (text, key) => { have.run(text, key, "live"); },
-    allow: (commands) => { atOnce(() => { for (const one of commands) allow.run(one.id, JSON.stringify(one)); }); },
-    isAllowed: (id) => allowed.get(id) !== undefined,
+    allow: (commands) => {
+      atOnce(() => { for (const one of commands) allow.run(one.id, JSON.stringify({ ...one, env: variablesOf([...(variablesFor(one.id) ?? []), ...one.env]) })); });
+    },
+    variablesFor,
     version: () => Number(version.get()?.["data_version"]),
   };
 }

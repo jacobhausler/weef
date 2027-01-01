@@ -69,12 +69,13 @@ export const harnessFor = (id: string, dir: string, store: Store): Effect.Effect
     const rules = text !== launch.prompt || step === undefined ? [] : adapter.rules?.(agentOf(key, launch), step) ?? [];
     return rules.length === 0 ? out : { ...out, text: [...rules, out.text].join("\n\n") };
   };
-  /** The doors have seen to it. A run whose document came another way starts nothing. */
-  const isAllowed = (step: string): boolean => {
+  /** The names of the variables that the command of a step is allowed. The doors have seen to it: a run whose document came another way has none. */
+  const variablesFor = (step: string): readonly string[] | undefined => {
     const run = loadRun();
     const command = run === undefined ? undefined : idIn(run.launch.graph, step);
-    return command !== undefined && store.isAllowed(command);
+    return command === undefined ? undefined : store.variablesFor(command);
   };
+  const isAllowed = (step: string): boolean => variablesFor(step) !== undefined;
   return {
     load: loadRun,
     save: store.save,
@@ -83,7 +84,7 @@ export const harnessFor = (id: string, dir: string, store: Store): Effect.Effect
     // What a dead driver has left of its commands is of no use: one that is still wanted is run again from its start.
     rejoin: async () => { await Effect.runPromise(endLeft(realpathSync(dir))); return rounds.rejoin(); },
     probe: async ({ command, ...probe }, unwanted) => {
-      if (command === undefined) return Effect.runPromise(runCheck(dir, probe));
+      if (command === undefined) return Effect.runPromise(runCheck(dir, probe, variablesFor(probe.gate), vars));
       const exit = await Effect.runPromiseExit(runCommand({ dir, runDir: seen, isAllowed, vars }, { ...probe, command }), { signal: unwanted });
       if (Exit.isSuccess(exit)) return { ...NOTHING, command: exit.value };
       // Nobody reads what became of a command that is not wanted any more.
