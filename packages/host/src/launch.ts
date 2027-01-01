@@ -173,9 +173,8 @@ export const judged = (source: Source, launch: Launch, dir = join(runsRoot(), "n
   const every = everyTextOf(source);
   const context = handed(values, every);
   const here = yield* envOf(adapter, graph, home);
-  const has = here.serves?.profile ?? [];
   // The run context of a check that nobody gave values to: what a profile made of one says nobody knows.
-  const guessedKeys = isObject(guesses) && has.length > 0 ? Object.keys(guesses) : undefined;
+  const guessedKeys = isObject(guesses) ? Object.keys(guesses) : undefined;
   const env = guessedKeys === undefined ? here : { ...here, serves: { ...here.serves, guessedKeys } };
   yield* refuseFolded(graph, weefHome(), diskHere);
   const { seen: runDir } = inRun(dir);

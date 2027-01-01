@@ -339,6 +339,10 @@ test("a profile or model the harness refuses is refused before a value is asked 
   const asked = await at.weef("run", "--from", "ref-profile", "--on", "standin", "--dry-run");
   assert.equal(asked.code, 2, JSON.stringify(asked.out));
   assert.match(asked.out.refused.error, /profile '\{run\.who\}' cannot be used: this host has \[\]/u);
+  // A host that serves profiles leaves a reference to be asked for, not judged yet.
+  const pending = await at.weef("run", "--from", "ref-profile", "--on", "values", "--dry-run");
+  assert.equal(pending.code, 2, JSON.stringify(pending.out));
+  assert.equal(pending.out.refused.errorType, "missing_run_context_keys", JSON.stringify(pending.out));
   // A graph file whose binding lacks a key: the key the value would reach is refused first.
   const close = at.file("close-file.json", {
     name: "close-file",
@@ -401,4 +405,27 @@ test("the seeds of an include reach a text that a by case brings in", async () =
   const unused = await at.weef("run", pinned, "--values", '{"colour":"red"}', "--dry-run");
   assert.equal(unused.code, 2, JSON.stringify(unused.out));
   assert.match(unused.out.refused.error, /declared slot\(s\) \['colour'\] never referenced/u);
+});
+
+test("a profile reference on a host without profiles is refused as the text is written", async () => {
+  const at = box({ "*": { says: { ok: true } } }, { harnesses: { standin: { module: standin }, values: { module: join(import.meta.dirname, "support/values-adapter.ts") } } });
+  const file = at.file("ref-none.json", { name: "ref-none", nodes: [{ id: "a", type: "agent", goal: "do", profile: "{run.who}" }] });
+  await at.ok("save", "ref-none", file, "--on", "values");
+  const refused = [
+    ["run", await at.weef("run", "--from", "ref-none", "--on", "standin", "--dry-run")],
+    ["validate", await at.weef("validate", "--from", "ref-none", "--on", "standin")],
+    ["save", await at.weef("save", "ref-none-two", file, "--on", "standin")],
+  ] as const;
+  for (const [verb, { code, out }] of refused) {
+    assert.equal(code, 2, `${verb}: ${JSON.stringify(out)}`);
+    assert.equal(out.refused.errorType, "graph_invalid", `${verb}: ${JSON.stringify(out)}`);
+    assert.match(out.refused.error, /profile '\{run\.who\}' cannot be used: this host has \[\]/u, verb);
+  }
+  const one = await at.ok("library", "ref-none", "--check", "--on", "standin");
+  assert.equal(one.check.ok, false, JSON.stringify(one));
+  assert.match(one.check.error, /profile '\{run\.who\}' cannot be used: this host has \[\]/u);
+  const all = await at.ok("library", "--check", "--on", "standin");
+  const card = all.library.find((entry: { readonly name: string }) => entry.name === "ref-none");
+  assert.equal(card.check.ok, false, JSON.stringify(card));
+  assert.match(card.check.error, /profile '\{run\.who\}' cannot be used: this host has \[\]/u);
 });

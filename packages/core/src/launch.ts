@@ -207,6 +207,12 @@ export function materialize(input: unknown, args: LaunchArgs, env: ValidateEnv):
     return isStr(text) && [...text.matchAll(RUN_REF)].some(([, key]) => guessedKeys.includes(key ?? "")) ? [String(n["id"])] : [];
   });
 
+  // Nobody reads a made-up name in a refusal: where the harness serves no profile, the text as it is written is what it refuses.
+  if (guessedSteps.length > 0) {
+    const early = routeNodes(structuredClone(concrete), env, { filled: false });
+    if (!early.ok) return fail(graphInvalid(early.errors));
+  }
+
   if (args.everyText !== undefined) delete concrete["run_context"];
   if (binding !== undefined) {
     const bound = bindRunContext(concrete, binding, args.everyText);
