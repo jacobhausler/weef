@@ -6,7 +6,7 @@ import { hermesBin, homeOf, homeOr, rootOf } from "./homes.ts";
 import { dirty, rules, unfenced, unkeptIn, willing } from "./keys.ts";
 import { missing, namesFor, unknownProviders } from "./models.ts";
 import { usedBy, readIn } from "./sessions.ts";
-import { complaintIn, endOf, readStream, sessionIn, usedIn } from "./stream.ts";
+import { complaintIn, endOf, isPaused, readStream, sessionIn, usedIn } from "./stream.ts";
 
 const PROGRAMS = ["scripts", "plugins", "installs"];
 
@@ -33,12 +33,26 @@ const flagsOf = ({ model, provider, thinking, maxTurns, singleCall, title }: Age
   ...(title === undefined || !showsTitles() ? [] : ["--display-title", title]),
 ];
 
-const start = ({ agent, session, promptFile, args }: Ask): Program => ({
+/** The sessions whose last round Hermes refused because of a lost turn. The host hears every earlier round of an agent, the last one last, right
+ *  before it asks that agent again, so this holds for a new driver too. */
+const paused = new Set<string>();
+
+/** Acknowledges the lost turn of session $1, of profile $2 if any, and then is the program that follows. The turn is not run again. Where Hermes
+ *  does not do it, nothing is asked: that session would refuse it once more. Its words are on stderr then. */
+const ACKNOWLEDGE = `"$0" \${2:+-p "$2"} sessions discard "$1" --yes >/dev/null & p=$!; n=0
+{ while kill -0 $p; do n=$((n+1)); [ $n -le 20 ] || kill -9 $p; sleep 1; done; wait $p; } 2>/dev/null ||
+  { echo "Hermes paused the session after a crash, and hermes sessions discard failed or took more than 20 seconds" >&2; exit 1; }
+shift 2; exec "$@"`;
+
+function start({ agent, session, promptFile, args }: Ask): Program {
   // A session keeps the flags it was made with, and Hermes refuses a resume that names a model or a limit again.
-  argv: [hermesBin(), ...(agent.profile === undefined ? [] : ["-p", agent.profile]), "chat", "--query-file", promptFile, "--format", "stream-json",
-    ...(session === undefined ? flagsOf(agent) : ["--resume", session]), ...args],
-  ...(agent.profile === undefined ? {} : { env: asProfile() }),
-});
+  const argv = [hermesBin(), ...(agent.profile === undefined ? [] : ["-p", agent.profile]), "chat", "--query-file", promptFile, "--format", "stream-json",
+    ...(session === undefined ? flagsOf(agent) : ["--resume", session]), ...args] as const;
+  return {
+    argv: session !== undefined && paused.has(session) ? ["/bin/sh", "-c", ACKNOWLEDGE, hermesBin(), session, agent.profile ?? "", ...argv] : argv,
+    ...(agent.profile === undefined ? {} : { env: asProfile() }),
+  };
+}
 
 /** A call of the plugin's tool, in the words that it has for a session. */
 const callOf: Talk["callOf"] = (action, run, { gate, ...args }) =>
@@ -61,6 +75,7 @@ export default {
     const said = readStream(stdout);
     const complaint = complaintIn(stderr);
     const [session, end] = [sessionIn(stderr), endOf(said, complaint)];
+    if (session !== undefined) paused[isPaused(said) ? "add" : "delete"](session);
     return {
       turns: said.turns, complaint, ...(session === undefined ? {} : { session }),
       ...(said.result === undefined ? {} : { total: usedIn(said.result) }), ...(end === undefined ? {} : { end }),

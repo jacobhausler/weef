@@ -4,9 +4,10 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpath
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import test from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
 import { deathClass } from "../../../packages/core/src/engine/children.ts";
 import hermes from "../src/index.ts";
-import { asked, CLI, life, logOf, scratch } from "./support.ts";
+import { asked, CLI, driversOf, life, logOf, scratch } from "./support.ts";
 
 type Rec = { readonly status: string; readonly output?: unknown; readonly error_class?: string; readonly attempts?: number; readonly spend?: number; readonly error?: string };
 
@@ -17,7 +18,7 @@ function weef(nodes: readonly object[], agents: Readonly<Record<string, unknown>
   writeFileSync(graph, JSON.stringify({ name: "t", nodes }));
   const say = async (...args: readonly string[]) => {
     const { code, stdout, stderr } = await life([CLI, ...args], { ...env, ...more });
-    return { code, stderr, out: (stdout === "" ? {} : JSON.parse(stdout)) as { readonly run?: string; readonly refused?: { readonly error: string; readonly commands?: readonly { readonly approve: string }[] } } };
+    return { code, stderr, text: stdout, out: (stdout === "" ? {} : JSON.parse(stdout)) as { readonly run?: string; readonly refused?: { readonly error: string; readonly commands?: readonly { readonly approve: string }[] } } };
   };
   /** Runs the graph to its end, with a yes to the checks of its gates, and has what the refusal said when it did not start. */
   const run = async (): Promise<{ readonly code: number | null; readonly no: string; readonly records: Readonly<Record<string, Rec>> }> => {
@@ -310,6 +311,65 @@ test("a gateway that restarts is waited for, a turn that it took with it is inte
     "Hermes is taking too long to answer; it may be busy, and it may still finish this.", "the tool said: Gateway draining: not_ready", "runtime_draining_other",
   ]) {
     for (const worked of [false, true]) assert.deepEqual(heard(error, worked), { kind: "model-error", detail: error });
+  }
+});
+
+const refusal = (session: string): string =>
+  `Your message was not sent. To continue, run \`hermes sessions discard ${session} --yes\`, or resume this session in an interactive chat and /discard the paused turn there; then send it again.`;
+
+test("a session that Hermes paused is waited for, and only for its own words about that session", () => {
+  const heard = (error: string, exit = 3) =>
+    hermes.hear({ stderr: "Session: s\n", stdout: JSON.stringify({ type: "result", session_id: "s", exit_code: exit, text: "", tokens: {}, error, timestamp: 1000 }) }).end;
+  const final = (detail: string) => ({ kind: "model-error", detail });
+  assert.deepEqual(heard(refusal("s")), { ...final(refusal("s")), cause: "limit", untilMs: 31_000 });
+  for (const error of [refusal("other"), `The tool said: ${refusal("s")}`, `${refusal("s")} Or not.`, "Your message was not sent."]) assert.deepEqual(heard(error), final(error));
+  assert.deepEqual(heard(refusal("s"), 1), final(refusal("s")));
+});
+
+/** What was asked of Hermes about the session of the only agent, in order. */
+const callsOf = (script: string): readonly string[] => asked(script).filter((argv) => argv.includes("chat") || argv.includes("sessions"))
+  .map((argv) => argv.includes("sessions") ? argv.join(" ").replace(/local-\w+/u, "ID") : argv.includes("--resume") ? "resume" : "new");
+const DISCARD = "sessions discard ID --yes";
+
+test("an agent that loses its gateway in the middle of its turn, twice, goes on in its session, and only a refused prompt has the lost turn acknowledged", async () => {
+  const at = weef([{ id: "a", type: "agent", goal: "answer", timeout: 100 }], { a: [{ crash: true }, { crash: true }, { answer: { n: 1 } }] });
+  const { records } = await at.run();
+  assert.deepEqual([records["a"]?.status, records["a"]?.output], ["done", { n: 1 }]);
+  assert.deepEqual(callsOf(at.script), ["new", "resume", DISCARD, "resume", "resume", DISCARD, "resume"]);
+  assert.equal(at.sessions().length, 1);
+  assert.equal(at.sessions()[0]?.prompts.length, 3);
+});
+
+test("the lost turn of an agent of a profile is acknowledged in that profile", async () => {
+  const at = weef([{ id: "a", type: "agent", goal: "answer", timeout: 100, profile: "writer" }], { a: [{ crash: true }, { answer: { n: 1 } }] });
+  mkdirSync(join(at.dir, "profiles", "writer"), { recursive: true });
+  writeFileSync(join(at.dir, "profiles", "writer", "config.yaml"), "");
+  writeFileSync(join(at.dir, "profiles", "writer", "workflow_team.json"), JSON.stringify({ accept_from: ["default"] }));
+  const { records, no } = await at.run();
+  assert.equal(records["a"]?.status, "done", no);
+  assert.deepEqual(callsOf(at.script), ["new", "resume", `-p writer ${DISCARD}`, "resume"]);
+});
+
+test("a driver that takes over after the refusal has the lost turn acknowledged too", async () => {
+  const at = weef([{ id: "a", type: "agent", goal: "answer", timeout: 100 }], { a: [{ crash: true }, { answer: { n: 1 } }] });
+  const run = String((await at.say("run", at.graph)).out.run);
+  // The refusal is heard once the step waits for its next try.
+  while (!(await at.say("status", run)).text.includes("retryWhy")) await sleep(20);
+  for (const pid of driversOf(run)) process.kill(pid, "SIGKILL");
+  assert.deepEqual(callsOf(at.script), ["new", "resume"], "it died before it asked again");
+  await at.say("wait", run);
+  assert.deepEqual(callsOf(at.script), ["new", "resume", DISCARD, "resume"]);
+  assert.deepEqual(at.sessions().map(({ prompts }) => prompts.length), [2]);
+});
+
+test("where a lost turn cannot be acknowledged, nothing more is asked and the step fails with the reason", async () => {
+  for (const [discard, why] of [["fails", /rc=1: Error: unknown_execution \| Hermes paused the session after a crash/u], ["hangs", /rc=1: Hermes paused the session after a crash, and hermes sessions discard failed or took more than 20 seconds$/u]] as const) {
+    const at = weef([{ id: "a", type: "agent", goal: "answer", timeout: 100, retry: { transient: 1, bounded: 0 } }], { a: [{ crash: true }, { answer: { n: 1 } }] });
+    writeFileSync(at.script, JSON.stringify({ ...JSON.parse(readFileSync(at.script, "utf8")) as object, discard }));
+    const { records } = await at.run();
+    assert.equal(records["a"]?.status, "failed");
+    assert.match(records["a"]?.error ?? "", why);
+    assert.deepEqual(callsOf(at.script), ["new", "resume", DISCARD]);
   }
 });
 
