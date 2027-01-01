@@ -31,6 +31,8 @@ function talking(seats: Readonly<Record<string, object>>, chat: "idle" | "busy" 
   };
 }
 const fails = { refused: "HTTP 400: no" };
+/** The mark with its digest cut off: `[note N]`. */
+const plain = (text: string): string => text.replace(/\[note (\d+) [0-9a-f]{6}\]/gu, "[note $1]");
 const running = (at: ReturnType<typeof talking>, run: string, step: string) => until(async () => (await at.weef("status", run)).out.steps[step].state as string, (state) => state === "running");
 
 test("a session that is in no turn is told of a failure, a question and the end, each once and in its own words", async () => {
@@ -212,12 +214,13 @@ test("a step gets every text once: with its first prompt, or in the turn that it
   assert.equal(early.delivered, false);
   assert.match(early.says, /first prompt/u);
   assert.equal((await at.ok("steer", run, "a", "MARK-TWO")).delivered, true);
-  assert.deepEqual(at.steered().map(({ text }) => text), ["MARK-TWO"]);
+  assert.deepEqual(at.steered().map(({ text }) => plain(text)), ["[note 2] MARK-TWO"]);
+  assert.match(at.steered()[0]?.text ?? "", /^\[note 2 [0-9a-f]{6}\] MARK-TWO$/u);
   assert.equal(at.steered()[0]?.to, at.calls()[0]?.session);
   at.letGo("a");
   assert.equal((await at.ok("wait", run)).status, "done");
   const [b = ""] = at.promptsOf("b#0");
-  assert.match(b, /\n\n## Late steering from the orchestrator\n- MARK-ONE use the small font\n\n/u);
+  assert.match(plain(b), /\n\n## Late steering from the orchestrator\n- \[note 1\] MARK-ONE use the small font\n\n/u);
   assert.doesNotMatch(at.promptsOf("a#0").join(""), /MARK/u);
   assert.equal((await at.say("steer", run, "b", "too late")).code, 3);
 });
@@ -232,9 +235,9 @@ test("a text reaches its step word for word, also where it looks like options", 
   at.letGo("a");
   assert.equal((await at.ok("wait", run)).status, "done");
   const [b = ""] = at.promptsOf("b#0");
-  assert.match(b, /^- start it with --model gpt and wait$/mu, worded.stderr);
-  assert.match(b, /^- - use the small font$/mu, dashed.stderr);
-  assert.match(b, /^- name it by --lane-key x -- always$/mu, laned.stderr);
+  assert.match(plain(b), /^- \[note 2\] start it with --model gpt and wait$/mu, worded.stderr);
+  assert.match(plain(b), /^- \[note 1\] - use the small font$/mu, dashed.stderr);
+  assert.match(plain(b), /^- \[note 3\] name it by --lane-key x -- always$/mu, laned.stderr);
 });
 
 test("an agent that died before its first reply gets a text again, in the new conversation that it begins", async () => {
@@ -263,7 +266,7 @@ test("a prompt that goes again into the same conversation does not bring a text 
   await at.say("wait", run);
   const [first, second, ...more] = at.calls();
   assert.deepEqual([more.length, second?.resumed, second?.session], [0, true, first?.session], "the second prompt is not in the conversation of the first");
-  assert.deepEqual([first, second].map((call) => call?.prompt.split("- MARK-ONE").length), [2, 1], "how often each prompt has the text, and one more");
+  assert.deepEqual([first, second].map((call) => call?.prompt.split("MARK-ONE").length), [2, 1], "how often each prompt has the text, and one more");
 });
 
 test("a text that cannot reach an agent is kept for the step's next start, and an agent may write to none", async () => {
@@ -279,7 +282,7 @@ test("a text that cannot reach an agent is kept for the step's next start, and a
   await at.say("wait", run);
   await at.ok("retry", run);
   assert.equal((await at.ok("wait", run)).status, "done");
-  assert.match(at.promptsOf("a#0@1")[0] ?? "", /- MARK-ONE\n/u);
+  assert.match(plain(at.promptsOf("a#0@1")[0] ?? ""), /- \[note 1\] MARK-ONE\n/u);
 });
 
 test("a run keeps the home that it was started with, whoever starts its next driver", async () => {

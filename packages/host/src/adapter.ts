@@ -79,6 +79,8 @@ export type Talk = {
   readonly prompt: (to: Session, message: () => { readonly text: string; readonly id: string } | undefined, queue: boolean) => Promise<"taken" | "busy">;
   /** Hands a text to the turn that a session is in, which reads it before it goes on. */
   readonly steer: (to: Session, text: string) => Promise<void>;
+  /** Which of `marks` stand in a message to this session with a model reply after it; nothing when the harness cannot say. */
+  readonly read?: (to: Session, marks: readonly string[]) => readonly boolean[] | undefined;
   /** How a session of this harness asks weef for something, as the text of a prompt says it. */
   readonly callOf: CallOf;
 };

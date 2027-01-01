@@ -5,7 +5,7 @@ import { prompt, steer } from "./gateway.ts";
 import { hermesBin, homeOf, homeOr, rootOf } from "./homes.ts";
 import { dirty, rules, unfenced, unkeptIn, willing } from "./keys.ts";
 import { missing, namesFor, unknownProviders } from "./models.ts";
-import { usedBy } from "./sessions.ts";
+import { usedBy, readIn } from "./sessions.ts";
 import { complaintIn, endOf, readStream, sessionIn, usedIn } from "./stream.ts";
 
 const PROGRAMS = ["scripts", "plugins", "installs"];
@@ -76,5 +76,5 @@ export default {
   },
   unkept: unkeptIn,
   used: ({ id, home, profile }) => usedBy(id, homeOf(homeOr(home), profile)),
-  talk: { prompt, steer, callOf },
+  talk: { prompt, steer, read: (to, marks) => readIn(to.id, homeOf(homeOr(to.home), to.profile), marks), callOf },
 } satisfies Adapter;

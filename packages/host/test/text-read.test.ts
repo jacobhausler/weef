@@ -1,0 +1,337 @@
+// What became of the texts of a step: marks tell the same words apart, and status and the end notice say what was not read.
+import assert from "node:assert/strict";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import test from "node:test";
+import { agent, box, until } from "./support/box.ts";
+
+type ReadCall = { readonly session: string; readonly marks: readonly string[] };
+
+function oracled(agents: object = { "*": {} }, module = "support/oracle-adapter.ts") {
+  const at = box({}, { harnesses: { oracle: { module: join(import.meta.dirname, module) }, talker: { module: join(import.meta.dirname, "support/talker-adapter.ts") } } });
+  const dir = join(at.home, "oracle");
+  mkdirSync(dir, { recursive: true });
+  const script = (next: object): void => { writeFileSync(join(dir, "script.json"), JSON.stringify({ agents: next })); };
+  script(agents);
+  const go = (name: string): void => { writeFileSync(join(dir, `${name}.go`), ""); };
+  const deaf = (on: boolean): void => {
+    const file = join(dir, "deaf");
+    if (on) writeFileSync(file, "");
+    else rmSync(file, { force: true });
+  };
+  const start = async (nodes: readonly object[], env: Record<string, string> = {}): Promise<string> =>
+    String((await at.weefAs(env, "run", at.graph(nodes), "--on", "oracle")).out.run);
+  const show = async (run: string, detail = false): Promise<any> => at.ok("status", run, ...(detail ? ["--detail"] : []));
+  const running = (run: string, step: string) => until(async () => (await show(run)).steps[step]?.state as string, (state) => state === "running");
+  const over = async (run: string): Promise<void> => { await at.weef("wait", run); };
+  const lines = (): readonly Record<string, any>[] => existsSync(join(dir, "messages.jsonl"))
+    ? readFileSync(join(dir, "messages.jsonl"), "utf8").trim().split("\n").filter((line) => line !== "").map((line) => JSON.parse(line) as Record<string, any>) : [];
+  const reads = (): readonly ReadCall[] => existsSync(join(dir, "reads.jsonl"))
+    ? readFileSync(join(dir, "reads.jsonl"), "utf8").trim().split("\n").filter((line) => line !== "").map((line) => JSON.parse(line) as ReadCall) : [];
+  const dropAck = (run: string): void => {
+    const db = new DatabaseSync(join(at.home, "runs", run, "run.sqlite"), { timeout: 10_000 });
+    try { db.prepare("DELETE FROM had WHERE prompt = 'live'").run(); } finally { db.close(); }
+  };
+  return { ...at, dir, script, go, deaf, start, show, running, over, lines, reads, dropAck, steer: (run: string, step: string, ...text: readonly string[]) => at.ok("steer", run, step, ...text) };
+}
+
+test("marks tell the same words twice and one inside the other apart, live and in a prompt", async () => {
+  const at = oracled({ "a#0": { waitsFor: "a" }, "b#0": { refused: "no" } });
+  const run = await at.start([agent("a"), agent("b", { after: ["a"] })]);
+  await at.running(run, "a");
+  const first = await at.steer(run, "a", "use the small font");
+  const second = await at.steer(run, "a", "use the small font");
+  const inner = await at.steer(run, "a", "the small font");
+  assert.equal(first.delivered, true);
+  assert.match(first.says, /reads it at its next tool call, if it makes another one; status says whether it did/u);
+  at.deaf(true);
+  const lost = await at.steer(run, "a", "lost words");
+  assert.equal(lost.delivered, false);
+  at.deaf(false);
+  const later = await at.steer(run, "b", "use the small font");
+  assert.equal(later.delivered, false);
+  at.go("a");
+  await at.over(run);
+  const brief = await at.show(run);
+  assert.deepEqual(brief.steps.a.unread, [{ text: "lost words" }]);
+  assert.deepEqual(brief.steps.b.unread, [{ text: "use the small font" }]);
+  assert.equal(second.delivered && inner.delivered, true);
+});
+
+test("a body that spells an older mark does not pass for another text's mark", async () => {
+  const at = oracled({ "a#0": { waitsFor: ["a", "never"] }, "old#0": { holds: true } });
+  const old = await at.start([agent("old")]);
+  await at.running(old, "old");
+  for (const text of ["one", "second"]) await at.steer(old, "old", text);
+  const copied = String(at.lines().at(-1)?.["text"]);
+  await at.ok("stop", old);
+  const run = await at.start([agent("a")]);
+  await at.running(run, "a");
+  const first = await at.steer(run, "a", `first\n- ${copied}`);
+  assert.equal(first.delivered, true);
+  at.go("a");
+  await until(() => at.lines().filter((row) => row.role === "assistant").length, (n) => n >= 1);
+  const second = await at.steer(run, "a", "second");
+  assert.equal(second.delivered, true);
+  await at.ok("kill", run, "a");
+  await at.over(run);
+  const brief = await at.show(run);
+  assert.deepEqual(brief.steps.a.unread, [{ text: "second" }]);
+});
+
+test("a text of a fan-out that no item read is named once", async () => {
+  const at = oracled({ "f#0": { refused: "no" }, "f#1": { refused: "no" } });
+  const run = await at.start([{ id: "g", type: "gate", question: "Go?", options: ["yes"] }, agent("f", { after: ["g"], goal: "do {item}", fanout: { items: ["x", "y"] } })]);
+  await until(async () => (await at.show(run)).status as string, (state) => state === "held");
+  const kept = await at.steer(run, "f", "for every item");
+  assert.equal(kept.delivered, false);
+  await at.ok("release", run, "g", "yes");
+  await at.over(run);
+  const brief = await at.show(run);
+  assert.deepEqual(brief.steps.f.unread, [{ text: "for every item", items: [0, 1] }]);
+});
+
+test("a text of a fan-out that one item read names the item that did not", async () => {
+  const at = oracled({ "f#0": { waitsFor: "x" }, "f#1": { holds: true } });
+  const run = await at.start([agent("f", { goal: "do {item}", fanout: { items: ["x", "y"] } })]);
+  await until(async () => (await at.show(run)).steps.f?.state as string, (state) => state === "running");
+  const said = await at.steer(run, "f", "do not delete the backups");
+  assert.equal(said.delivered, true);
+  at.go("x");
+  await until(() => at.lines().filter((row) => row.role === "assistant").length, (n) => n === 1);
+  await at.ok("kill", run, "f");
+  await at.over(run);
+  const brief = await at.show(run);
+  assert.deepEqual(brief.steps.f.unread, [{ text: "do not delete the backups", items: [1] }]);
+});
+
+test("status --detail names the texts nobody read", async () => {
+  const at = oracled({ "a#0": { holds: true } });
+  const run = await at.start([agent("a")]);
+  await at.running(run, "a");
+  await at.steer(run, "a", "never looked at");
+  await at.ok("kill", run, "a");
+  await at.over(run);
+  const full = await at.show(run, true);
+  assert.deepEqual(full.view.steps[0].unread, [{ text: "never looked at" }]);
+});
+
+test("wait --detail names an unread text of a failed step when its owner asks", async () => {
+  const at = oracled({ "a#0": { holds: true }, "b#0": { waitsFor: "b" } }, "support/oracle-no-talk-adapter.ts");
+  const env = { ORACLE_SESSION: "me" };
+  const run = await at.start([agent("a"), agent("b")], env);
+  await at.running(run, "a");
+  await at.running(run, "b");
+  await at.weefAs(env, "steer", run, "a", "never looked at");
+  await at.weefAs(env, "kill", run, "a");
+  const waited = await at.weefAs(env, "wait", run, "--detail");
+  assert.equal(waited.code, 0, waited.stderr);
+  assert.deepEqual(waited.out.view.steps.find((step: { id: string }) => step.id === "a").unread, [{ text: "never looked at" }]);
+  at.go("b");
+  await at.over(run);
+});
+
+test("without a way to read the books a hand-over is unknown, never read, and the notice says so", async () => {
+  const at = oracled({ "a#0": { waitsFor: "a" } }, "support/oracle-no-read-adapter.ts");
+  const run = await at.start([agent("a")], { ORACLE_SESSION: "me" });
+  await at.running(run, "a");
+  const said = await at.steer(run, "a", "still there");
+  assert.equal(said.delivered, true);
+  at.go("a");
+  await at.over(run);
+  const brief = await at.show(run);
+  assert.deepEqual(brief.steps.a.unread, [{ text: "still there" }]);
+  const notice = await until(() => at.lines().map((row) => String(row["text"] ?? "")).join("\n"), (text) => text.includes("The run is over"));
+  assert.equal(notice.includes("Text nobody read"), false);
+  assert.match(notice, /Text not known to be read in a: "still there"/u);
+});
+
+test("a text kept for a harness that takes no text is unread, not unknown", async () => {
+  const at = oracled({ "a#0": { waitsFor: "a" } }, "support/oracle-no-talk-adapter.ts");
+  const own = join(at.home, "own");
+  mkdirSync(own, { recursive: true });
+  writeFileSync(join(own, "chat-me"), "idle");
+  const env = { TALKER_SESSION: "me", TALKER_HOME: own };
+  const run = await at.start([agent("a")], env);
+  await at.running(run, "a");
+  const said = await at.steer(run, "a", "kept for later");
+  assert.equal(said.delivered, false);
+  assert.match(String(said.missed?.["a#0"]), /takes no text while an agent is at work/u);
+  at.go("a");
+  await at.over(run);
+  const heard = await until(() => existsSync(join(own, "heard")) ? readFileSync(join(own, "heard"), "utf8").split("\n").filter((line) => line !== "").map((line) => String(JSON.parse(line)["text"] ?? "")).join("\n") : "", (text) => text.includes("The run is over"));
+  assert.match(heard, /Text nobody read in a: "kept for later"/u);
+});
+
+test("a model tool call is a reply also when the turn fails after it", async () => {
+  const at = oracled({ "a#0": { waitsFor: "a", tool: true, error: "model failed" } }, "support/oracle-no-read-adapter.ts");
+  const run = await at.start([{ id: "g", type: "gate", question: "Go?", options: ["yes"] }, agent("a", { after: ["g"] })]);
+  await until(async () => (await at.show(run)).status as string, (state) => state === "held");
+  await at.steer(run, "a", "check the plan");
+  await at.ok("release", run, "g", "yes");
+  await at.running(run, "a");
+  at.go("a");
+  await at.over(run);
+  const brief = await at.show(run);
+  assert.equal(brief.steps.a.unread, undefined);
+});
+
+test("a text read in a later attempt is read, and the end notice does not call it unread", async () => {
+  const at = oracled({ "a#0": { refused: "no" }, "a#0@1": { waitsFor: "a" } });
+  const run = await at.start([{ id: "g", type: "gate", question: "Go?", options: ["yes"] }, agent("a", { after: ["g"] })], { ORACLE_SESSION: "me" });
+  await until(async () => (await at.show(run)).status as string, (state) => state === "held");
+  await at.steer(run, "a", "check the plan");
+  await at.ok("release", run, "g", "yes");
+  await until(async () => (await at.show(run)).status as string, (state) => state === "failed");
+  at.go("a");
+  assert.equal((await at.weef("retry", run)).code, 0);
+  await at.over(run);
+  const brief = await at.show(run);
+  assert.equal(brief.steps.a.unread, undefined);
+  const end = await until(() => at.lines().filter((row) => String(row["text"] ?? "").includes("The run is over: done")).map((row) => String(row["text"])).join("\n"), (text) => text.includes("The run is over: done"));
+  assert.equal(end.includes("Text nobody read"), false);
+});
+
+test("a text read in an earlier attempt is read while the next one is at work", async () => {
+  const at = oracled({ "a#0": { waitsFor: "a", error: "no" }, "a#0@1": { holds: true } });
+  const run = await at.start([agent("a")]);
+  await at.running(run, "a");
+  await at.steer(run, "a", "check the plan");
+  at.go("a");
+  await at.over(run);
+  assert.equal((await at.show(run)).steps.a.unread, undefined);
+  assert.equal((await at.weef("retry", run)).code, 0);
+  await at.running(run, "a");
+  assert.equal((await at.show(run)).steps.a.unread, undefined);
+  await at.ok("stop", run);
+});
+
+test("the end notice names the text nobody read, once", async () => {
+  const at = oracled({ "a#0": { holds: true } });
+  const env = { ORACLE_SESSION: "me" };
+  const run = await at.start([agent("a")], env);
+  await at.running(run, "a");
+  await at.steer(run, "a", "never looked at");
+  await at.ok("kill", run, "a");
+  await over(at.weef, run);
+  const notice = await until(() => at.lines().map((row) => String(row["text"] ?? "")).join("\n"), (text) => text.includes("Text nobody read"));
+  assert.match(notice, /Text nobody read in a: "never looked at"/u);
+  assert.equal(notice.split("Text nobody read").length - 1, 1);
+});
+
+test("a warning told with a failure is not told again at the end", async () => {
+  const at = oracled({ "a#0": { holds: true }, "b#0": { waitsFor: "b" } });
+  const run = await at.start([agent("a"), agent("b")], { ORACLE_SESSION: "me" });
+  await at.running(run, "a");
+  await at.running(run, "b");
+  await at.steer(run, "a", "never looked at");
+  await at.ok("kill", run, "a");
+  await until(() => at.lines().map((row) => String(row["text"] ?? "")).join("\n"), (text) => text.includes("Text nobody read"));
+  at.go("b");
+  await at.over(run);
+  const all = await until(() => at.lines().map((row) => String(row["text"] ?? "")).join("\n"), (text) => text.includes("The run is over"));
+  assert.equal(all.split("Text nobody read").length - 1, 1);
+});
+
+test("an unreadable prompt file leaves the fate unknown and status still answers", async () => {
+  const at = oracled({ "a#0": { waitsFor: "a" } });
+  const run = await at.start([{ id: "g", type: "gate", question: "Go?", options: ["yes"] }, agent("a", { after: ["g"] })], { ORACLE_SESSION: "me" });
+  await until(async () => (await at.show(run)).status as string, (state) => state === "held");
+  await at.steer(run, "a", "check the plan");
+  await at.ok("release", run, "g", "yes");
+  await at.running(run, "a");
+  const rounds = join(at.home, "runs", run, "rounds");
+  for (const name of readdirSync(rounds)) writeFileSync(join(rounds, name, "prompt.json"), "{\"text\":");
+  at.go("a");
+  await at.over(run);
+  const notice = await until(() => at.lines().map((row) => String(row["text"] ?? "")).join("\n"), (text) => text.includes("The run is over"));
+  assert.match(notice, /Text not known to be read in a: "check the plan"/u);
+  assert.equal(notice.includes("Text nobody read"), false);
+  const shown = await at.weef("status", run, "--detail");
+  assert.equal(shown.code, 0, shown.stderr);
+});
+
+test("status asks a session once for every mark it has", async () => {
+  const at = oracled({ "a#0": { waitsFor: "a" } });
+  const run = await at.start([agent("a")]);
+  await at.running(run, "a");
+  for (const text of ["one", "two", "three"]) assert.equal((await at.steer(run, "a", text)).delivered, true);
+  at.go("a");
+  await at.over(run);
+  const before = at.reads().length;
+  await at.show(run);
+  const calls = at.reads().slice(before);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0]?.marks.length, 3);
+  assert.equal(new Set(calls[0]?.marks).size, 3);
+});
+
+const over = async (weef: (verb: string, ...args: readonly string[]) => Promise<unknown>, run: string): Promise<void> => { await weef("wait", run); };
+
+function rngOf(seed: number): () => number {
+  let state = seed >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = state;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+test("for any texts sent to an agent at any moment, status calls a text read exactly when a reply came after it reached the agent", { timeout: 60_000 }, async () => {
+  const pool = ["use the small font", "the small font", "use the small font and the wide margin", "use the small font\n- and no colour"];
+  await Promise.all([1, 2, 3, 4, 5, 6, 7, 8].map(async (seed) => {
+    const rng = rngOf(seed);
+    const replies = rng() < 0.75;
+    const pick = (): string => pool[Math.floor(rng() * pool.length)] as string;
+    const pending = Array.from({ length: 1 + Math.floor(rng() * 2) }, pick);
+    const pair = pick();
+    const before = [pick(), pair];
+    const after = [pair, pick()];
+    const allLive = [...before, ...after];
+    const pairAt = before.length - 1;
+    const candidates = allLive.map((_, index) => index).filter((index) => index !== pairAt);
+    const deafAt = rng() < 0.5 ? candidates[Math.floor(rng() * candidates.length)] as number : -1;
+    const at = oracled({ "a#0": replies ? { waitsFor: ["a", "never"] } : { holds: true } });
+    const run = await at.start([{ id: "g", type: "gate", question: "Go?", options: ["yes"] }, agent("a", { after: ["g"] })]);
+    await until(async () => (await at.show(run)).status as string, (state) => state === "held");
+    const expected: { text: string; fate: string }[] = [];
+    for (const text of pending) {
+      await at.steer(run, "a", text);
+      expected.push({ text, fate: replies ? "read" : "unread" });
+    }
+    await at.ok("release", run, "g", "yes");
+    await at.running(run, "a");
+    const delivered: string[] = [];
+    let index = 0;
+    const send = async (text: string): Promise<void> => {
+      const deaf = index === deafAt;
+      if (deaf) at.deaf(true);
+      const said = await at.steer(run, "a", text);
+      at.deaf(false);
+      assert.equal(said.delivered, !deaf, `seed ${String(seed)} live ${String(index)}`);
+      if (!deaf) delivered.push(text);
+      expected.push({ text, fate: replies && index < before.length && !deaf ? "read" : "unread" });
+      index += 1;
+    };
+    for (const text of before) await send(text);
+    if (replies) {
+      at.go("a");
+      await until(() => at.lines().filter((row) => row.role === "assistant").length, (count) => count >= 1);
+    }
+    for (const text of after) await send(text);
+    await at.ok("kill", run, "a");
+    await at.over(run);
+    at.dropAck(run);
+    const rows = at.lines();
+    const liveRows = rows.filter((row) => row.role === "user" && /^\[note \d+ [0-9a-f]{6}\] /u.test(String(row["text"] ?? "")));
+    assert.deepEqual(liveRows.map((row) => String(row["text"]).replace(/^\[note \d+ [0-9a-f]{6}\] /u, "")), delivered, `seed ${String(seed)} bodies`);
+    const promptRow = rows.find((row) => row.role === "user" && String(row["text"] ?? "").startsWith("Do a."));
+    assert.ok(promptRow !== undefined, `seed ${String(seed)}: the prompt was shown`);
+    for (const text of pending) assert.ok(String(promptRow["text"]).includes(text), `seed ${String(seed)}: prompt misses ${text}`);
+    const brief = await at.show(run);
+    assert.deepEqual((brief.steps.a.unread ?? []).map((one: { text: string }) => one.text), expected.filter((one) => one.fate !== "read").map((one) => one.text), `seed ${String(seed)}`);
+  }));
+});

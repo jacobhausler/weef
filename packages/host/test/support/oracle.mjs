@@ -1,0 +1,37 @@
+// The program of the oracle harness: a seat's script says whether it refuses, waits, holds or replies, and each message it is shown
+// and reply it gives is kept in order.
+import { appendFileSync, existsSync, readFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+
+const dir = process.env.ORACLE_DIR ?? "";
+const argv = process.argv.slice(2);
+const key = argv[0] ?? "";
+const at = argv.indexOf("--session");
+const earlier = at < 0 ? undefined : argv[at + 1];
+const prompt = readFileSync(0, "utf8");
+const session = earlier ?? `o-${randomBytes(4).toString("hex")}`;
+const say = (line) => { process.stdout.write(`${JSON.stringify(line)}\n`); };
+const record = (role, text) => { appendFileSync(join(dir, "messages.jsonl"), `${JSON.stringify({ session, key, role, text, at: Date.now() })}\n`); };
+const script = JSON.parse(readFileSync(join(dir, "script.json"), "utf8"));
+const step = key.replace(/@\d+$/u, "").replace(/#\d+$/u, "").replace(/^.*#/u, "");
+const entry = script.agents[key] ?? script.agents[step] ?? script.agents["*"] ?? {};
+
+say({ type: "session", id: session });
+record("user", prompt);
+if (entry.refused !== undefined) {
+  say({ type: "end", error: entry.refused });
+  process.exit(1);
+}
+if (entry.holds) setInterval(() => {}, 1 << 30);
+else {
+  const waits = entry.waitsFor === undefined ? [] : Array.isArray(entry.waitsFor) ? entry.waitsFor : [entry.waitsFor];
+  for (const name of waits.length === 0 ? [undefined] : waits) {
+    if (name !== undefined) while (!existsSync(join(dir, `${name}.go`))) await sleep(20);
+    say({ type: "reply", text: "ok", ...(entry.tool === true ? { tool: true } : {}) });
+    record("assistant", "ok");
+  }
+  if (entry.error !== undefined) { say({ type: "end", error: entry.error }); process.exit(1); }
+  say({ type: "end" });
+}

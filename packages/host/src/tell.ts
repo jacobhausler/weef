@@ -5,8 +5,9 @@ import * as Effect from "effect/Effect";
 import * as Schedule from "effect/Schedule";
 import type * as Scope from "effect/Scope";
 import type { Notice, Run } from "@weefco/weef-core";
-import { wayTo } from "./harnesses.ts";
+import { harnessOf, wayTo } from "./harnesses.ts";
 import { dueIn, leaveMark, wordsOf } from "./news.ts";
+import { textFates } from "./notes.ts";
 import { takeDuty, type Store } from "./store.ts";
 
 /** A failed try is repeated after this long, doubling up to the longest; something new is told at once. */
@@ -33,6 +34,7 @@ const promptId = (id: string, notices: readonly Notice[]): string => `weef-${cre
 /** The telling ends with the scope. */
 export const tellerOf = (id: string, dir: string, store: Store): Effect.Effect<Teller, never, Scope.Scope> => Effect.gen(function* () {
   const { owner } = store.about;
+  const adapter = (yield* Effect.orElseSucceed(harnessOf(store.about.harness), () => undefined))?.adapter;
   const way = owner === undefined ? undefined : yield* wayTo(owner);
   if (way === undefined) return { saved: (run) => { leaveMark(run, store); }, through: () => Effect.void };
   const { talk, to } = way;
@@ -53,7 +55,7 @@ export const tellerOf = (id: string, dir: string, store: Store): Effect.Effect<T
     const got = yield* Effect.tryPromise({
       try: () => talk.prompt(to, () => {
         notices = due();
-        return run === undefined || notices.length === 0 ? undefined : { text: wordsOf(run, id, dir, notices, talk.callOf), id: promptId(id, notices) };
+        return run === undefined || notices.length === 0 ? undefined : { text: wordsOf(run, id, dir, notices, talk.callOf, (step) => textFates(store, adapter, dir, step), (notice) => store.isSent(notice)), id: promptId(id, notices) };
       }, mayQueue),
       catch: (cause) => cause instanceof Error ? cause.message : String(cause),
     });

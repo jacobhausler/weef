@@ -209,6 +209,7 @@ Section 4 says where a thing is decided, and section 5 which test guards it. The
 | Word | Meaning |
 |---|---|
 | **WOF** | one workflow graph, as JSON, in the `wf/1` grammar |
+| **mark** | the number of a kept text in front of it, with a short digest of its run, number and words, `[note 7 a1b2c3]`, by which its place in a transcript is found |
 | **node** | one step: an agent, a gate, an echo, a join, or an `exec`, which runs one fixed command and no model |
 | **run** | one execution of one WOF, kept as one JSON document |
 | **launch** | the settings a run starts with and keeps |

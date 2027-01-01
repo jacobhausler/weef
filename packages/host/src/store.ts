@@ -65,10 +65,12 @@ export type Store = {
   readonly keepText: <T, E>(step: string, text: string, judge: (run: Run | undefined) => Result.Result<T, E>) => Result.Result<{ readonly text: number; readonly judged: T }, E | Refused>;
   /** The texts that a prompt goes out with, in the order they came: all of its step, or only those its conversation has not had, which
    *  count as had from then on; the same prompt gets them again. */
-  readonly textsFor: (step: string, prompt: { readonly id: string; readonly key: string }, all: boolean) => readonly string[];
+  readonly textsFor: (step: string, prompt: { readonly id: string; readonly key: string }, all: boolean) => readonly { readonly nth: number; readonly body: string }[];
   /** Whether the conversation of a key has had a text. */
   readonly isHad: (text: number, key: string) => boolean;
   readonly markHad: (text: number, key: string) => void;
+  /** Every text of a step, oldest first. */
+  readonly textsOf: (step: string) => readonly { readonly nth: number; readonly body: string }[];
   /** Keeps a yes to these commands of `exec` steps, by their ids, with what a person was shown. */
   readonly allow: (commands: readonly { readonly id: string }[]) => void;
   readonly isAllowed: (id: string) => boolean;
@@ -211,6 +213,7 @@ function storeOver(dir: string, db: DatabaseSync): Store {
   const allowed = db.prepare("SELECT 1 FROM allowed WHERE id = ?");
   const keep = db.prepare("INSERT INTO text (step, body) VALUES (?, ?)");
   const texts = db.prepare("SELECT text.nth, body, prompt FROM text LEFT JOIN had ON had.nth = text.nth AND had.key = ? WHERE step = ? ORDER BY text.nth");
+  const every = db.prepare("SELECT nth, body FROM text WHERE step = ? ORDER BY nth");
   const had = db.prepare("SELECT 1 FROM had WHERE nth = ? AND key = ?");
   const have = db.prepare("INSERT INTO had VALUES (?, ?, ?) ON CONFLICT DO NOTHING");
   const version = db.prepare("PRAGMA data_version");
@@ -263,10 +266,11 @@ function storeOver(dir: string, db: DatabaseSync): Store {
     textsFor: (step, { id, key }, all) => {
       const its = texts.all(key, step).filter(({ prompt }) => all || prompt === null || prompt === id);
       if (its.length > 0) atOnce(() => { for (const { nth } of its) have.run(Number(nth), key, id); });
-      return its.map(({ body }) => String(body));
+      return its.map(({ nth, body }) => ({ nth: Number(nth), body: String(body) }));
     },
     isHad: (text, key) => had.get(text, key) !== undefined,
     markHad: (text, key) => { have.run(text, key, "live"); },
+    textsOf: (step) => every.all(step).map((row) => ({ nth: Number(row["nth"]), body: String(row["body"]) })),
     allow: (commands) => { atOnce(() => { for (const one of commands) allow.run(one.id, JSON.stringify(one)); }); },
     isAllowed: (id) => allowed.get(id) !== undefined,
     version: () => Number(version.get()?.["data_version"]),

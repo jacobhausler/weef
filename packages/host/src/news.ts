@@ -5,7 +5,8 @@ import { dirname } from "node:path";
 import * as Effect from "effect/Effect";
 import { detail, view, type Notice, type Run, type StepView } from "@weefco/weef-core";
 import type { CallOf } from "./adapter.ts";
-import { wayTo } from "./harnesses.ts";
+import { harnessOf, wayTo } from "./harnesses.ts";
+import { cut, textFates, type TextLine } from "./notes.ts";
 import { isObject } from "./json.ts";
 import { mailOf, makeDir, nodeFile, runDirOf, runIds } from "./places.ts";
 import { Refused } from "./refused.ts";
@@ -64,7 +65,8 @@ export const inbox = <E>(owner: string, asks: CallOf, give: (news: News) => Effe
     const store = yield* openStore(dir);
     const run = yield* Effect.fromResult(store.load());
     const notices = run === undefined ? [] : dueIn(run, store);
-    if (run !== undefined && notices.length > 0) told.push({ run: id, store, notices, text: wordsOf(run, id, dir, notices, callOf) });
+    const adapter = (yield* Effect.orElseSucceed(harnessOf(store.about.harness), () => undefined))?.adapter;
+    if (run !== undefined && notices.length > 0) told.push({ run: id, store, notices, text: wordsOf(run, id, dir, notices, callOf, (step) => textFates(store, adapter, dir, step), (notice) => store.isSent(notice)) });
   });
   // One that another build wrote, or that nothing can be said of, is no reason to keep the others back.
   for (const id of yield* Effect.fromResult(runIds())) yield* look(id).pipe(Effect.ignore, Effect.catchDefect(() => Effect.void));
@@ -98,12 +100,18 @@ export const hasRead = (owner: string | undefined, dir: string, notices: readonl
 const MOST_FAILED = 5;
 
 /** A text of a graph, an agent or a provider as one quoted line: it can be read, and cannot pass for words of ours. */
-const quoted = (text: string, most: number): string => JSON.stringify(text.length > most ? `${text.slice(0, most)}…` : text);
+const quoted = (text: string, most: number): string => JSON.stringify(cut(text, most));
 
 /** What a session needs to act on these notices without another call. */
-export function wordsOf(run: Run, id: string, dir: string, notices: readonly Notice[], callOf: CallOf): string {
+export function wordsOf(run: Run, id: string, dir: string, notices: readonly Notice[], callOf: CallOf, fatesOf: (step: StepView) => readonly TextLine[] = () => [], wasSent: (notice: string) => boolean = () => false): string {
   const seen = view(run);
   const steps = new Map(seen.steps.map((step) => [step.id, step]));
+  const unread = (step: StepView, where = ""): readonly string[] => fatesOf(step).flatMap((line) => line.fate === "read" ? []
+    : [`${line.fate === "unread" ? "Text nobody read" : "Text not known to be read"}${where}: ${quoted(line.text, 200)}`]);
+  const toldFailure = (step: StepView): boolean => {
+    const at = "endedAtMs" in step ? step.endedAtMs : undefined;
+    return notices.some((notice) => notice.kind === "failure" && notice.step === step.id) || wasSent(`failure/${step.id}${at === undefined ? "" : `@${String(at)}`}`);
+  };
 
   const asked = (step: StepView): readonly string[] => {
     if (step.state !== "asking") return [];
@@ -152,6 +160,7 @@ export function wordsOf(run: Run, id: string, dir: string, notices: readonly Not
       ...(lost.length > MOST_FAILED ? [`${String(lost.length - MOST_FAILED)} more failed.`] : []),
       `What each step left: ${nodeFile(dir, "<step>")}`,
       ...(seen.verdict === "failed" ? [`To run what failed again: ${callOf("retry", id, {})}`] : []),
+      ...seen.steps.filter((step) => !toldFailure(step)).flatMap((step) => unread(step, ` in ${step.id}`)),
     ];
   };
   const linesOf = (notice: Notice): readonly string[] => {
@@ -160,7 +169,7 @@ export function wordsOf(run: Run, id: string, dir: string, notices: readonly Not
     if (step === undefined) return [];
     if (notice.kind === "question") return asked(step);
     const change = changeOf(step);
-    const head = [`Step ${failed(step)}`, `What it left: ${nodeFile(dir, step.id)}`];
+    const head = [`Step ${failed(step)}`, `What it left: ${nodeFile(dir, step.id)}`, ...unread(step)];
     if (change === undefined) return head;
     if ("says" in change) return [...head, change.says];
     const call = callOf("amend", id, { patch: { nodes: { [step.id]: change.patch } } });

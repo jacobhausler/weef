@@ -5,6 +5,7 @@ import * as Result from "effect/Result";
 import * as Schedule from "effect/Schedule";
 import { staleRevision, view, type Prompt, type Run, type StepView } from "@weefco/weef-core";
 import { harnessOf } from "./harnesses.ts";
+import { noteOf } from "./notes.ts";
 import { inRun } from "./places.ts";
 import { Refused } from "./refused.ts";
 import { workingIn } from "./rounds.ts";
@@ -15,12 +16,12 @@ export const stepOf = (key: string): string => key.slice(0, key.lastIndexOf("#")
 
 /** A prompt as it goes out: with the texts for its agent before the paragraph that says how to answer, every text of its step for a new
  *  conversation and only what the session has not had otherwise. */
-export function withTexts(prompt: Prompt, store: Store, isNew: boolean): Prompt {
+export function withTexts(prompt: Prompt, store: Store, isNew: boolean, run: string): Prompt {
   const { key, text, launch } = prompt;
   const isWhole = text === launch.prompt;
   const texts = store.textsFor(stepOf(key), prompt, isNew);
   if (texts.length === 0) return prompt;
-  const block = `\n\n## Late steering from the orchestrator\n${texts.map((one) => `- ${one}`).join("\n")}`;
+  const block = `\n\n## Late steering from the orchestrator\n${texts.map(({ nth, body }) => `- ${noteOf(nth, body, run)} ${body}`).join("\n")}`;
   // The whole task ends with that paragraph. A prompt that only asks for a better answer has none.
   const at = isWhole ? text.lastIndexOf("\n\n") : text.length;
   return { ...prompt, text: `${text.slice(0, at)}${block}${text.slice(at)}` };
@@ -77,7 +78,7 @@ export const steerStep = (run: string, id: string, text: string, revision?: numb
       Effect.repeat({ until: (at) => at !== undefined || !isDriven(dir) || Date.now() >= end, schedule: Schedule.spaced(LOOK) }));
     if (session === "had") return undefined;
     if (session === undefined) return "it is at work in no session now";
-    return yield* Effect.tryPromise({ try: () => talk.steer({ ...session, ...(home === undefined ? {} : { home }) }, text), catch: (cause) => cause instanceof Error ? cause.message : String(cause) }).pipe(
+    return yield* Effect.tryPromise({ try: () => talk.steer({ ...session, ...(home === undefined ? {} : { home }) }, `${noteOf(kept, text, run)} ${text}`), catch: (cause) => cause instanceof Error ? cause.message : String(cause) }).pipe(
       Effect.match({ onFailure: (why) => why, onSuccess: () => { store.markHad(kept, key); return undefined; } }));
   });
   const working = (step.items ?? [step]).flatMap(({ state, key }) => state === "running" && key !== undefined ? [key] : []);
@@ -85,7 +86,7 @@ export const steerStep = (run: string, id: string, text: string, revision?: numb
   const missed = tried.filter((one): one is readonly [string, string] => one[1] !== undefined);
   const delivered = working.length > 0 && missed.length === 0;
   const says = [
-    ...(delivered ? [`${id} has it, and reads it after the tool call it is at`] : []),
+    ...(delivered ? [`${id} has it; it reads it at its next tool call, if it makes another one; status says whether it did`] : []),
     ...(missed.length > 0 ? ["kept for the next prompt of the agent, if it needs one"] : []),
     ...(step.state === "pending" || step.items?.some(({ state }) => state === "pending") === true ? ["an agent that starts later gets it with its first prompt"] : []),
     ...(isHeld ? ["the run goes on once its gate is answered"] : isDriven(dir) ? [] : ["nothing drives the run now: wait takes it up"]),

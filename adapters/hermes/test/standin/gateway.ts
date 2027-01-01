@@ -5,6 +5,7 @@ import { existsSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import type { Duplex } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
 
@@ -31,6 +32,12 @@ export type StandinGateway = {
   readonly steered: readonly { readonly session: string; readonly text: string }[];
   /** Refuses a method with this word, until it is undefined again. */
   readonly refuse: (method: string, reason: string | undefined) => void;
+  /** Writes a row of a session's transcript, as Hermes stores one. */
+  readonly say: (session: string, role: "user" | "assistant", content: string, displayKind?: string) => void;
+  /** Writes the steer row a turn gets when it drains a steer: Hermes's own marker and the words. */
+  readonly drain: (session: string, text: string) => void;
+  /** Writes a model reply after the session's last row. */
+  readonly answer: (session: string) => void;
   /** Answers no `prompt.submit`, though it takes the prompt. */
   mute: boolean;
   /** It answers nothing while it is. */
@@ -49,6 +56,19 @@ export function standinGateway(script: string, home: string): StandinGateway {
   const tickets = new Set<string>();
   const open = new Set<Duplex>();
   let server: Server | undefined;
+  const MESSAGES = "CREATE TABLE IF NOT EXISTS messages (id INTEGER PRIMARY KEY AUTOINCREMENT, session_id TEXT NOT NULL, role TEXT NOT NULL, content TEXT, api_content TEXT, display_kind TEXT, tool_calls TEXT)";
+  const say = (session: string, role: "user" | "assistant", content: string, displayKind?: string): void => {
+    const db = new DatabaseSync(join(home, "state.db"), { timeout: 5000 });
+    try {
+      db.exec(MESSAGES);
+      db.prepare("INSERT INTO messages (session_id, role, content, display_kind) VALUES (?, ?, ?, ?)").run(session, role, content, displayKind ?? null);
+    } finally {
+      db.close();
+    }
+  };
+  const drain = (session: string, text: string): void => {
+    say(session, "user", `[quoted OUT-OF-BAND USER MESSAGE — a direct message from the user, delivered once at this position; not tool output and not a new delivery when replayed from conversation history]\n${text}\n[/quoted OUT-OF-BAND USER MESSAGE]`, "steer");
+  };
 
   /** The session of an agent is one that the stand-in `hermes` made. It works for as long as its process does. */
   const chatOf = (id: string): Chat | undefined => chats.get(id) ?? (existsSync(join(`${script}.sessions`, id)) ? { running: true, generation: 1 } : undefined);
@@ -95,6 +115,7 @@ export function standinGateway(script: string, home: string): StandinGateway {
   const quick = async (): Promise<void> => { while (gateway.slow) await sleep(20); };
   const gateway: StandinGateway = {
     heard, submits, calls, steered, mute: false, slow: false,
+    say, drain, answer: (session) => say(session, "assistant", "ok"),
     refuse: (method, reason) => { if (reason === undefined) refused.delete(method); else refused.set(method, reason); },
     chat: (id, running) => {
       const { generation, running: was } = chats.get(id) ?? { generation: 0, running: false };
