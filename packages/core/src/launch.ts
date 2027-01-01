@@ -78,9 +78,14 @@ type LaunchResult =
 const fail = (refusal: LaunchRefusal): LaunchResult => ({ ok: false, ...refusal });
 
 /** A key this harness refuses anyway stands before any value that a refusal would ask for; so does a `{run.KEY}`
- *  in the argv of a check that this launch never fills. */
-const beforeAsking = (graph: MutableJsonObject, env: ValidateEnv, refusal: LaunchRefusal, every?: LaunchArgs["everyText"]): LaunchRefusal =>
-  unservedKeys(graph, env) ?? unboundArgvRefs(graph, every) ?? refusal;
+ *  in the argv of a check that this launch never fills, and a profile or model that is wrong as this launch reads it. */
+const beforeAsking = (graph: MutableJsonObject, env: ValidateEnv, refusal: LaunchRefusal, every?: LaunchArgs["everyText"]): LaunchRefusal => {
+  const first = unservedKeys(graph, env) ?? unboundArgvRefs(graph, every);
+  if (first !== null) return first;
+  // The graph as it stands, before any value is substituted: a profile or model refused here would be refused anyway.
+  const routed = routeNodes(structuredClone(graph), env, { filled: false });
+  return routed.ok ? refusal : graphInvalid(routed.errors);
+};
 
 /** What a launch may say. `name` overrides the graph's own; the two widths are refused when the graph
  *  already declares them; `runContext` is a map of bindings or a seed note. `everyText` fills a `{run.KEY}` also
@@ -194,11 +199,18 @@ export function materialize(input: unknown, args: LaunchArgs, env: ValidateEnv):
     }
   }
 
+  // A profile that the run context fills from a value a check made up: nobody chose that name, so nobody knows it.
+  // Read before the binding: after it the reference is gone and only the made-up name is left.
+  const guessedKeys = env.serves?.guessedKeys ?? [];
+  const guessedSteps = guessedKeys.length === 0 ? [] : nodesOf(concrete).flatMap((n) => {
+    const text = n["profile"];
+    return isStr(text) && [...text.matchAll(RUN_REF)].some(([, key]) => guessedKeys.includes(key ?? "")) ? [String(n["id"])] : [];
+  });
+
   if (args.everyText !== undefined) delete concrete["run_context"];
-  const beforeBind = concrete;
   if (binding !== undefined) {
     const bound = bindRunContext(concrete, binding, args.everyText);
-    if ("refusal" in bound) return fail(bound.refusal);
+    if ("refusal" in bound) return fail(beforeAsking(concrete, env, bound.refusal, args.everyText));
     concrete = bound.graph;
     if (args.everyText !== undefined) {
       // The rules hold for what the texts say now.
@@ -208,13 +220,6 @@ export function materialize(input: unknown, args: LaunchArgs, env: ValidateEnv):
       programs = after.programs;
     }
   }
-
-  // A profile that the run context filled from a value a check made up: nobody chose that name, so nobody knows it.
-  const guessedKeys = env.serves?.guessedKeys ?? [];
-  const guessedSteps = guessedKeys.length === 0 ? [] : nodesOf(concrete).flatMap((n) => {
-    const text = nodesOf(beforeBind).find((one) => one["id"] === n["id"])?.["profile"];
-    return isStr(text) && [...text.matchAll(RUN_REF)].some(([, key]) => guessedKeys.includes(key ?? "")) ? [String(n["id"])] : [];
-  });
 
   // Filling is behind us whether or not a binding came: a bead_close ref still standing was given no value.
   const closes = nodesOf(concrete).flatMap((n) => beadCloseErrors(n, env.serves?.bead_close === true));
@@ -350,6 +355,9 @@ function resolveParams(graph: MutableJsonObject, told: RunContextTold | undefine
 
   // The totality pass asks the owner of the `{run.KEY}` enumeration, over the MATERIALIZED graph: a
   // reference that lived only in an unchosen `by` case counts for nothing — which is the point.
+  // A binding that already broke the contract is answered as it stands: the harness keys of the graph that
+  // binding would have made are no part of that answer.
+  const chose = violations.length === 0;
   const finalRefs = referKeys(concrete);
   for (const slot of Object.keys(params).sort()) {
     const d = obj(params[slot]) ?? {};
@@ -361,7 +369,9 @@ function resolveParams(graph: MutableJsonObject, told: RunContextTold | undefine
       flag(slot, "required pin is unbound — pin slots carry run content and are never defaulted");
     }
   }
-  if (violations.length > 0) return { refusal: beforeAsking(concrete, env, violationRefusal(violations), every) };
+  if (violations.length > 0) {
+    return { refusal: chose ? beforeAsking(concrete, env, violationRefusal(violations), every) : violationRefusal(violations) };
+  }
 
   return { graph: concrete, binding: eff };
 }

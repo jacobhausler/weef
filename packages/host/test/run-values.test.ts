@@ -185,7 +185,7 @@ test("a saved graph asks for a value that is left only in a bead_close, and star
   }));
   const { code, out } = await at.weef("run", "--from", "close", "--dry-run");
   assert.equal(code, 2, JSON.stringify(out));
-  assert.match(out.refused.error, /'?id'?/u);
+  assert.match(out.refused.error, /id: required pin is unbound/u);
   await at.ok("run", "--from", "close", "--values", '{"id":"b-1"}', "--dry-run");
 });
 
@@ -255,4 +255,74 @@ test("a key the harness refuses anyway is refused at once, before any value is a
   const unfilled = await at.weef("run", argv, "--dry-run");
   assert.equal(unfilled.code, 2, JSON.stringify(unfilled.out));
   assert.equal(unfilled.out.refused.errorType, "unbound_run_ref", JSON.stringify(unfilled.out));
+});
+
+test("a params violation is answered as it stands, not behind a key the harness refuses", async () => {
+  const at = atWith();
+  const file = at.file("params-key.json", {
+    name: "params-key",
+    params: { size: { kind: "tune", domain: ["s", "l"], default: "s" }, id: { kind: "pin" } },
+    nodes: [
+      { id: "a", type: "agent", goal: "do {run.id}", where: { param: "size", in: ["l"] } },
+      { id: "b", type: "agent", goal: "do", bead_close: { store: "/tmp/none", id: "{run.id}" }, where: { param: "size", in: ["s"] } },
+    ],
+  });
+  await at.ok("save", "params-key", file);
+  // A mistyped value and a mistyped key are the contract's to answer: the default the refusal keeps leaves the
+  // step with the harness key in the graph, and that key is no word to hide the binding behind.
+  for (const values of ['{"size":"L","id":"b-1"}', '{"sise":"l","id":"b-1"}']) {
+    const { code, out } = await at.weef("run", "--from", "params-key", "--values", values, "--dry-run");
+    assert.equal(code, 2, JSON.stringify(out));
+    assert.equal(out.refused.errorType, "params_contract", JSON.stringify(out));
+  }
+  const graphFile = await at.weef("run", file, "--values", '{"size":"L","id":"b-1"}', "--dry-run");
+  assert.equal(graphFile.out.refused.errorType, "params_contract", JSON.stringify(graphFile.out));
+  const validated = await at.weef("validate", "--from", "params-key", "--values", '{"size":"L","id":"b-1"}', "--dry-run");
+  assert.equal(validated.out.refused.errorType, "params_contract", JSON.stringify(validated.out));
+  // A binding the contract takes is answered by the harness key the graph would need.
+  const bound = await at.weef("run", "--from", "params-key", "--values", '{"size":"s","id":"b-1"}', "--dry-run");
+  assert.equal(bound.out.refused.errorType, "host_bound_key", JSON.stringify(bound.out));
+});
+
+test("a profile or model the harness refuses is refused before a value is asked for", async () => {
+  const at = box({ "*": { says: { ok: true } } }, { harnesses: { standin: { module: standin }, values: { module: join(import.meta.dirname, "support/values-adapter.ts") } } });
+  // A graph file: no value of the contract can make the model known.
+  const badModel = at.file("bad-model.json", {
+    name: "bad-model",
+    run_context: { required: ["a"] },
+    nodes: [{ id: "e", type: "agent", goal: "use {run.a}", model: "nope-9" }],
+  });
+  const model = await at.weef("run", badModel, "--on", "standin", "--dry-run");
+  assert.equal(model.code, 2, JSON.stringify(model.out));
+  assert.match(model.out.refused.error, /unknown model 'nope-9'/u);
+  // A saved graph kept with a profile the harness that saved it serves, run where no profile is served.
+  const literal = at.file("literal-profile.json", {
+    name: "literal-profile",
+    run_context: { required: ["x"] },
+    nodes: [{ id: "e", type: "agent", goal: "use {run.x}", profile: "reviewer" }],
+  });
+  await at.ok("save", "literal-profile", literal, "--on", "values");
+  for (const values of [[], ["--values", '{"x":"v"}']]) {
+    const { code, out } = await at.weef("run", "--from", "literal-profile", "--on", "standin", ...values, "--dry-run");
+    assert.equal(code, 2, JSON.stringify(out));
+    assert.match(out.refused.error, /profile 'reviewer' cannot be used: this host has \[\]/u);
+  }
+  // The same for a profile held as a reference: a harness that serves none has nothing to bind it to.
+  const ref = at.file("ref-profile.json", {
+    name: "ref-profile",
+    run_context: { required: ["who"] },
+    nodes: [{ id: "e", type: "agent", goal: "use {run.who}", profile: "{run.who}" }],
+  });
+  await at.ok("save", "ref-profile", ref, "--on", "values");
+  const asked = await at.weef("run", "--from", "ref-profile", "--on", "standin", "--dry-run");
+  assert.equal(asked.code, 2, JSON.stringify(asked.out));
+  assert.match(asked.out.refused.error, /profile '\{run\.who\}' cannot be used: this host has \[\]/u);
+  // A graph file whose binding lacks a key: the key the value would reach is refused first.
+  const close = at.file("close-file.json", {
+    name: "close-file",
+    nodes: [{ id: "b", type: "agent", goal: "do", bead_close: { store: "/tmp/none", id: "{run.id}" } }],
+  });
+  const binding = await at.weef("run", close, "--on", "standin", "--values", '{"x":"v"}', "--dry-run");
+  assert.equal(binding.code, 2, JSON.stringify(binding.out));
+  assert.equal(binding.out.refused.errorType, "host_bound_key", JSON.stringify(binding.out));
 });
