@@ -97,7 +97,7 @@ test("the saved-graph turn limit warning says the agent is told the limit is rea
   assert.ok(!said.includes("same prompt again"), said);
 });
 
-test("after a time limit the re-drive still sends the whole prompt", () => {
+test("after a time limit the re-drive quotes the record, its time and where to go on", () => {
   const { run: start, at, keep } = opened({ nodes: [{ id: "a", type: "agent", goal: GOAL, timeout: 5 }] });
   const first = ask(start);
   const running: Round = { state: "running", turns: [userTurn(first.text), toolTurn] };
@@ -108,5 +108,12 @@ test("after a time limit the re-drive still sends the whole prompt", () => {
   assert.ok(wake !== undefined, "the re-drive has a wait");
   keep(wake);
   const second = ask(next(walled, { rounds: { [first.id]: running } }, at(wake)));
-  assert.equal(second.text, first.text);
+  assert.notEqual(second.text, first.text);
+  for (const said of [
+    "The last round ended early: timeout after 5s (declared 5s, died at effective 5s).",
+    "You have 5s again.",
+    "Do not start over: continue from where you were.",
+  ]) {
+    assert.ok(second.text.includes(said), `${JSON.stringify(said)} is missing: ${second.text}`);
+  }
 });

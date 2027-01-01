@@ -44,6 +44,9 @@ export type Harness = {
   readonly seats?: (wanted: Want) => readonly string[] | Promise<readonly string[]>;
   /** For a harness that serves `repo` or `bead_close` (`ValidateEnv.serves`). Everything waits until it has answered. */
   readonly unkept?: Unkept;
+  /** Whether a prompt of this agent goes on in an earlier round's session rather than start a new conversation. Left out,
+   *  core takes the conversation's own turns for the answer. */
+  readonly resumes?: (key: string) => boolean;
   /** The clock every `endedAtMs` is read from: `Date.now` when it is left out. */
   readonly now?: () => number;
   /** The run dir: on this machine's disk when it is left out. */
@@ -177,6 +180,7 @@ async function driven(harness: Harness, opened: () => Run, commands: Commands): 
     const { unkept } = harness;
     run = tell(run, told.splice(0), { rounds: seen, probes }, {
       nowMs, draw: Math.random, files, ...(seats === undefined ? {} : { seats }), ...(unkept === undefined ? {} : { unkept }),
+      ...(harness.resumes === undefined ? {} : { resumes: harness.resumes }),
     });
     await harness.save(run);
   }

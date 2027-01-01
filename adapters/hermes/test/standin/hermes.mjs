@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 // A `hermes` that plays a script instead of asking a model: WEEF_STANDIN names `{agents: {<child key, node id or *>: entry}}`,
 // with `runs: {<run id>: <name>}` to prefix entries per run, and an entry carries `answer`/`reply`, `files`, `sleep_before`,
-// `waits_for`, `sleep_after`/`holds`, `error`, `exit`/`stderr`, `spend_tokens` and `cached_tokens`.
+// `waits_for`, `sleep_after`/`holds`, `error` (after the tool round when it has one), `exit`/`stderr`, `spend_tokens` and `cached_tokens`.
 import { createHash, randomBytes } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
@@ -131,7 +131,6 @@ for (const [path, text] of Object.entries(entry.files ?? {})) {
   mkdirSync(dirname(join(runDir, path)), { recursive: true });
   writeFileSync(join(runDir, path), `${text}\n`);
 }
-if (entry.error !== undefined) end(1, { text: `The model provider failed: ${entry.error}`, error: entry.error });
 if ((entry.sleep_before ?? entry.waits_for) !== undefined) {
   emit({ type: "tool_use", name: "terminal", tool_call_id: "1", input: { command: entry.waits_for === undefined ? `sleep ${String(entry.sleep_before)}` : `wait for ${entry.waits_for}` } });
   if (entry.sleep_before !== undefined) await sleep(entry.sleep_before * 1000);
@@ -139,6 +138,7 @@ if ((entry.sleep_before ?? entry.waits_for) !== undefined) {
   emit({ type: "tool_result", name: "terminal", tool_call_id: "1", output: '{"output": "", "exit_code": 0}', duration_ms: 0, is_error: false });
   if (Number(known.maxTurns) <= 1) end(1, { text: "I ran out of turns." });
 }
+if (entry.error !== undefined) end(1, { text: `The model provider failed: ${entry.error}`, error: entry.error });
 const text = entry.reply ?? (entry.answer === undefined ? "" : `\`\`\`json\n${JSON.stringify(entry.answer)}\n\`\`\`\n`);
 for (const delta of text.match(/[\s\S]{1,8}/gu) ?? []) emit({ type: "text", text: delta });
 if (entry.holds) setInterval(() => {}, 1 << 30);

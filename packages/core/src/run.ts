@@ -174,6 +174,9 @@ export type Host = {
   /** The agents that have a seat now, by prompt key: one without a seat is not asked and the time it waits is no part of its
    * `timeout`; left out, every agent has one. */
   readonly seats?: readonly string[];
+  /** Whether a prompt of this agent goes on in an earlier round's session rather than start a new conversation. Left out,
+   *  the answer is whether its conversation holds an assistant turn. */
+  readonly resumes?: (key: string) => boolean;
   /** For a host that serves `repo` or `bead_close`. */
   readonly unkept?: Unkept;
 };
@@ -429,7 +432,7 @@ function answerTo(gate: NodeId, answers: Record<string, string>): { readonly ans
 
 type Woken<C> = { readonly end: ChildEnd } | { readonly child: C; readonly wakeAtMs?: number | undefined };
 
-function agentNext(run: Run, key: string, child: AgentChild, seen: Seen, { nowMs, draw, files, seats }: Host): Woken<AgentChild> {
+function agentNext(run: Run, key: string, child: AgentChild, seen: Seen, { nowMs, draw, files, seats, resumes }: Host): Woken<AgentChild> {
   const { launch: { restartLimit } } = run;
   const told = seen.rounds[promptId(key, child)];
   const startedAtMs = startOf(child);
@@ -440,6 +443,7 @@ function agentNext(run: Run, key: string, child: AgentChild, seen: Seen, { nowMs
   const move = stepAttempt(child.agent, child.asked === 0 ? undefined : told ?? { state: "running", turns: [] }, {
     launch: child.launch, nowMs, files, draw: draw(), restartLimit: restartLimit ?? Number.POSITIVE_INFINITY,
     seated: seats === undefined || seats.includes(lifeOf(key, child)),
+    resumes: () => resumes?.(lifeOf(key, child)) ?? (told?.turns ?? []).some((turn) => turn.role === "assistant"),
   });
   if (move.kind === "settled") {
     const { settled, cutAtMs } = move;

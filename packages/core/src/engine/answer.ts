@@ -107,6 +107,30 @@ export function turnLimitPrompt(limit: number, schema: ReplySchema | undefined):
     + `Do not start over. Finish with what you have and give your answer.${answerShapeNote(schema)}`;
 }
 
+/** The note of a re-drive: what ended the round before in the words the record uses for it, the time it has, and where to go on.
+ *  `seconds` is the whole wall again, or with `left` what is left of the wall in force after an interruption (0 when under a
+ *  second). A session that goes on keeps its conversation; a new one is told its work directory and how many files it
+ *  holds, and the whole task follows the note. */
+export function redrivePrompt(parts: {
+  readonly why: string;
+  readonly seconds: number;
+  readonly left?: boolean | undefined;
+  readonly resumes: boolean;
+  readonly workDir: string;
+  readonly files: number;
+  readonly schema: ReplySchema | undefined;
+}): string {
+  const { why, seconds, left = false, resumes, workDir, files, schema } = parts;
+  const time = left
+    ? seconds === 0 ? "You have less than a second left." : `You have ${String(seconds)}s left.`
+    : `You have ${String(seconds)}s again.`;
+  const where = resumes
+    ? "Do not start over: continue from where you were."
+    : `This is a new session: your working directory is ${workDir}, and it holds `
+      + `${files === 0 ? "no files" : `${String(files)} file${files === 1 ? "" : "s"}`} from the attempt so far.`;
+  return `The last round ended early: ${why}${/[.!?]$/u.test(why) ? "" : "."} ${time} ${where}${resumes ? answerShapeNote(schema) : ""}`;
+}
+
 /** The schema miss's note — also, once the one correction is spent, the record's error. */
 export function schemaRefusalNote(issues: readonly string[]): string {
   return `Your previous answer failed schema validation: [${issues.map((issue) => pyRepr(issue)).join(", ")}]`;

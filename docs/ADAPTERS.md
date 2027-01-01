@@ -82,7 +82,9 @@ So a 429 that says "Rate limit reached" passes and is asked again, and one that 
 | After | The agent gets | In |
 |---|---|---|
 | an answer that is not valid | only what was wrong with it, once | the same session |
-| a retry, or a round that was lost | the whole task, `rules` too | the last session you reported, or a new one |
+| a retry of a round that had started no tool, or a round that was lost before any reply | the whole task, `rules` too | the last session you reported, or a new one |
+| a turn limit, when the session goes on | that it has as many turns again, and is to answer | the same session |
+| any other retry of a round that had started a tool, or an interrupted round that had replied | a note with the error that the record has for that end (of a program that exited, only its code), the time it has, and that it is to go on; in a new session its folder, how many files are there, and the whole task | the last session you reported, or a new one |
 | the driver of the run died | nothing: the program works on, and the next driver finds it | the same process |
 | the owner says `weef retry` | the whole task | a new session |
 

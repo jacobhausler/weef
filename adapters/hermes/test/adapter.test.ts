@@ -34,6 +34,74 @@ function weef(nodes: readonly object[], agents: Readonly<Record<string, unknown>
 
 const providerCalls = (script: string): readonly (readonly string[])[] => asked(script).filter((argv) => argv.includes("weef-plugin"));
 
+test("a wall with a command open is re-driven in the same Hermes session, and the stand-in shows the text it gets", async () => {
+  const at = weef([{ id: "a", type: "agent", goal: "Write the note.", timeout: 1 }], { a: [{ sleep_before: 30 }, { answer: { ok: true } }] });
+  const { records } = await at.run();
+  assert.deepEqual([records["a"]?.status, records["a"]?.output, records["a"]?.attempts], ["done", { ok: true }, 2], JSON.stringify(records["a"]));
+  assert.deepEqual(logOf(at.script).map(({ resumed }) => resumed), [false, true]);
+  const prompts = at.sessions().flatMap((one) => one.prompts);
+  assert.equal(prompts.length, 2, JSON.stringify(prompts));
+  const note = prompts[1] as string;
+  for (const said of [
+    "The last round ended early: timeout after 1s (declared 1s, died at effective 1s).",
+    "You have 1s again.",
+    "Do not start over: continue from where you were.",
+  ]) assert.ok(note.includes(said), `${JSON.stringify(said)} is missing: ${note}`);
+  assert.ok(!note.includes("Write the note."), note);
+});
+
+test("a wall re-drive after a retry goes on in the same session and does not repeat the task", async () => {
+  const at = weef(
+    [{ id: "a", type: "agent", goal: "Write the note.", timeout: 2, retry: { transient: 0 } }],
+    { "a#0": { error: "HTTP 503: no healthy upstream" }, "a#0@1": [{ sleep_before: 30 }, { answer: { ok: true } }] },
+  );
+  const first = await at.say("run", at.graph);
+  assert.equal(first.code, 0, first.stderr);
+  const run = first.out.run ?? assert.fail("no run");
+  const failed = await at.say("wait", run);
+  assert.equal(failed.code, 1, failed.stderr + JSON.stringify(failed.out));
+  const retried = await at.say("retry", run);
+  assert.equal(retried.code, 0, retried.stderr + JSON.stringify(retried.out));
+  const done = await at.say("wait", run);
+  assert.equal(done.code, 0, done.stderr + JSON.stringify(done.out));
+  const calls = logOf(at.script);
+  const revision = calls.filter(({ key }) => key === "a#0@1");
+  assert.equal(revision.length, 2, JSON.stringify(calls));
+  assert.deepEqual(revision.map(({ resumed }) => resumed), [false, true]);
+  assert.equal(revision[0]?.session, revision[1]?.session, "the second round goes on in the same session");
+  const prompts = at.sessions().find(({ prompts: said }) => said.length === 2)?.prompts ?? assert.fail(JSON.stringify(at.sessions()));
+  const redo = prompts[1] as string;
+  for (const said of [
+    "The last round ended early: timeout after 2s (declared 2s, died at effective 2s).",
+    "You have 2s again.",
+    "Do not start over: continue from where you were.",
+  ]) assert.ok(redo.includes(said), `${JSON.stringify(said)} is missing: ${redo}`);
+  assert.ok(!redo.includes("Write the note."), redo);
+  assert.ok(!redo.includes("This is a new session"), redo);
+});
+
+for (const error of ["connection error.", "HTTP 529: Overloaded"]) test(`a tool result and then "${error}" wakes a note, not an identical free retry`, async () => {
+  const at = weef(
+    [{ id: "a", type: "agent", goal: "Write the note.", timeout: 20 }],
+    { a: [{ sleep_before: 0.1, error, spend_tokens: 100 }, { answer: { ok: true } }] },
+  );
+  const { records } = await at.run();
+  assert.deepEqual([records["a"]?.status, records["a"]?.attempts, records["a"]?.spend], ["done", 2, 100], JSON.stringify(records["a"]));
+  const prompts = at.sessions().flatMap((one) => one.prompts);
+  assert.equal(prompts.length, 2, JSON.stringify(prompts));
+  const [first = "", second = ""] = prompts;
+  assert.notEqual(second, first, "the retry says why it is asked again");
+  for (const said of [
+    `The last round ended early: model error: ${error}`,
+    "s left.",
+    "Do not start over: continue from where you were.",
+  ]) {
+    assert.ok(second.includes(said), `${JSON.stringify(said)} is missing: ${second}`);
+  }
+  assert.ok(!second.includes("Write the note."), second);
+  assert.deepEqual(logOf(at.script).map(({ resumed }) => resumed), [false, true], "the retry goes on in the same session");
+});
+
 test("a correction goes on in the session of its agent, and the record counts the tokens of both rounds once", async () => {
   const at = weef([{ id: "a", type: "agent", goal: "answer", schema: { required: ["n"] } }],
     { a: [{ reply: "no idea", spend_tokens: 100 }, { answer: { n: 1 }, spend_tokens: 30 }] });

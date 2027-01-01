@@ -13,16 +13,18 @@ import { isDriven, openStore, type Store } from "./store.ts";
 
 export const stepOf = (key: string): string => key.slice(0, key.lastIndexOf("#"));
 
+/** Whether a prompt carries the whole task, alone or behind the note of a re-drive in a new conversation. */
+export const carriesTask = (text: string, task: string): boolean => text === task || text.endsWith(`\n\n${task}`);
+
 /** A prompt as it goes out: with the texts for its agent before the paragraph that says how to answer, every text of its step for a new
  *  conversation and only what the session has not had otherwise. */
 export function withTexts(prompt: Prompt, store: Store, isNew: boolean): Prompt {
   const { key, text, launch } = prompt;
-  const isWhole = text === launch.prompt;
   const texts = store.textsFor(stepOf(key), prompt, isNew);
   if (texts.length === 0) return prompt;
   const block = `\n\n## Late steering from the orchestrator\n${texts.map((one) => `- ${one}`).join("\n")}`;
   // The whole task ends with that paragraph. A prompt that only asks for a better answer has none.
-  const at = isWhole ? text.lastIndexOf("\n\n") : text.length;
+  const at = carriesTask(text, launch.prompt) ? text.lastIndexOf("\n\n") : text.length;
   return { ...prompt, text: `${text.slice(0, at)}${block}${text.slice(at)}` };
 }
 

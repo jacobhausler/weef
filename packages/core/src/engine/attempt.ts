@@ -1,10 +1,10 @@
-import { correctionPrompt, noParseNote, replyIssues, saysItFailed, schemaRefusalNote, turnLimitPrompt, NO_FENCE_ERROR } from "./answer.ts";
+import { correctionPrompt, noParseNote, redrivePrompt, replyIssues, saysItFailed, schemaRefusalNote, turnLimitPrompt, NO_FENCE_ERROR } from "./answer.ts";
 import {
   BOUNDED_CLASSES, deathClass, rateLimitedDeath, settleChild, TRANSIENT_CLASSES,
 } from "./children.ts";
 import type { AgentLaunch, AttemptCheckpoint } from "./adapter.ts";
 import {
-  ceilingBlown, metered, reachedProvider, toolProgress, type Harvested, type Round, type RoundEnd, type Turn,
+  ceilingBlown, metered, reachedProvider, repliedIn, toolProgress, type Harvested, type Round, type RoundEnd, type Turn,
 } from "./evidence.ts";
 import { cleanSite, deathSite, harvest, type Files } from "./harvest.ts";
 import type { ChildDeath, ChildOutcome, Settled } from "./state.ts";
@@ -51,12 +51,14 @@ type AttemptCtx = {
   readonly nowMs: number;
   /** One random number in [0, 1); the wait it gives is stored before it begins. */
   readonly draw: number;
-  readonly files: Pick<Files, "answer">;
+  readonly files: Pick<Files, "answer" | "count">;
   readonly launch: AgentLaunch;
   /** The host's own bound: how many rounds lost with their harness one agent may be asked again. */
   readonly restartLimit: number;
   /** Whether it has a seat now. It is asked nothing without one. */
   readonly seated: boolean;
+  /** Whether a prompt of this agent would go on in an earlier round's session, not start a new conversation. */
+  readonly resumes: () => boolean;
 };
 
 /** `round` is what became of the last prompt; undefined for one sent none. Of a round that still runs only its ceilings are read. */
@@ -138,15 +140,17 @@ function ended(cp: AttemptCheckpoint, { turns, death }: Omit<RoundEnd, "endedAtM
   const retryable = TRANSIENT_CLASSES.has(deathClass(death));
   // A host restart earns a re-admit bounded on restartLimit, outside the re-drive rungs.
   if (death.kind === "interrupted" && ctx.nowMs < cp.deadlineMs && cp.resumed < ctx.restartLimit) {
-    return ask({ ...cp, attempts: cp.attempts + 1, resumed: cp.resumed + 1 }, launch.prompt, ctx);
+    // A round that had done nothing yet is asked the task again; one that worked is told that it was cut off.
+    if (!repliedIn(turns)) return ask({ ...cp, attempts: cp.attempts + 1, resumed: cp.resumed + 1 }, launch.prompt, ctx);
+    return ask({ ...cp, attempts: cp.attempts + 1, resumed: cp.resumed + 1 }, noteFor(death, ctx, cp.deadlineMs - ctx.nowMs), ctx);
   }
   // The transient rung: a transient-class death the provider never billed, under the transientRetries cap.
   if (retryable && cp.transientRetries < launch.transientRetries && !reachedProvider(turns)) {
     const spent = cp.transientRetries + 1;
-    const sleepMs = rateLimitedDeath(death) ? rateLimitedBackoffMs(spent - 1, ctx.draw) : backoffMs(spent - 1);
+    const retryUntilMs = ctx.nowMs + (rateLimitedDeath(death) ? rateLimitedBackoffMs(spent - 1, ctx.draw) : backoffMs(spent - 1));
     return stored({
-      ...cp, waiting: "backoff", retryUntilMs: ctx.nowMs + sleepMs,
-      attempts: cp.attempts + 1, transientRetries: spent, ...whyOf(death),
+      ...cp, waiting: "backoff", retryUntilMs,
+      attempts: cp.attempts + 1, transientRetries: spent, ...waitOf(death, turns, cp.deadlineMs - retryUntilMs, ctx),
     });
   }
   return boundedRedrive(cp, death, turns, ctx) ?? limitWait(cp, death, turns, ctx)
@@ -154,19 +158,38 @@ function ended(cp: AttemptCheckpoint, { turns, death }: Omit<RoundEnd, "endedAtM
 }
 
 /** What `status` says of a wait: the words that the step would have failed with. */
-function whyOf(death: ChildDeath): { readonly why?: string } {
-  const { error } = settleChild({ death });
-  return error === undefined ? {} : { why: error };
+function whyOf(death: ChildDeath): { readonly why: string } {
+  return { why: settleChild({ death }).error ?? "" };
+}
+
+/** The prompt after a round that had worked: `leftMs` is what its wall has left, and without it the wall begins again. A new conversation
+ *  gets the whole task behind the note; one that goes on has it already. What a program printed before it exited can be the output of a
+ *  tool, which is not to come back as words of ours: of such an end the note has the code alone. */
+function noteFor(death: ChildDeath, { launch, files, resumes: goesOn }: AttemptCtx, leftMs?: number): string {
+  const resumes = goesOn();
+  // The short prompt says that the same number of turns is given again and asks for the answer now.
+  if (death.kind === "turn-limit" && resumes) return turnLimitPrompt(death.turns, launch.schema);
+  const note = redrivePrompt({
+    why: death.kind === "exit" ? `child exited rc=${String(death.code)}` : whyOf(death).why, left: leftMs !== undefined, seconds: leftMs === undefined ? launch.wallS : Math.max(0, Math.floor(leftMs / 1000)),
+    resumes, workDir: launch.workDir, files: files.count(launch.workDir), schema: launch.schema,
+  });
+  return resumes ? note : `${note}\n\n${launch.prompt}`;
+}
+
+/** A wait under the wall that stands: with a note only after a round that had started a tool, and else the task goes out again. */
+function waitOf(death: ChildDeath, turns: readonly Turn[], leftMs: number, ctx: AttemptCtx): { readonly why: string; readonly note?: string } {
+  return { ...whyOf(death), ...(toolProgress(turns) ? { note: noteFor(death, ctx, leftMs) } : {}) };
 }
 
 /** An agent whose login is at its limit has asked nothing, so where it would fail it waits for the end of the limit instead, as often
  *  as its wall leaves room for. The rungs before this one are as for any other error: a step that they save is not made late. */
-function limitWait(cp: AttemptCheckpoint, death: ChildDeath, turns: readonly Turn[], { nowMs, draw, launch }: AttemptCtx): AgentMove | undefined {
+function limitWait(cp: AttemptCheckpoint, death: ChildDeath, turns: readonly Turn[], ctx: AttemptCtx): AgentMove | undefined {
+  const { nowMs, draw, launch } = ctx;
   if (death.kind !== "model-error" || death.cause !== "limit" || launch.transientRetries === 0 || reachedProvider(turns)) return undefined;
   const { untilMs = nowMs } = death;
   const retryUntilMs = untilMs > nowMs ? untilMs : nowMs + Math.floor(secondsToMs(LIMIT_WAIT_S * (0.8 + 0.4 * draw)));
   return retryUntilMs < cp.deadlineMs
-    ? stored({ ...cp, waiting: "backoff", retryUntilMs, attempts: cp.attempts + 1, ...whyOf(death) }) : undefined;
+    ? stored({ ...cp, waiting: "backoff", retryUntilMs, attempts: cp.attempts + 1, ...waitOf(death, turns, cp.deadlineMs - retryUntilMs, ctx) }) : undefined;
 }
 
 function answered(cp: AttemptCheckpoint, turns: readonly Turn[], ctx: AttemptCtx): AgentMove {
@@ -218,8 +241,7 @@ function boundedRedrive(
     attempts: cp.attempts + 1,
     boundedRetries: spent,
     ...whyOf(death),
-    // After a turn limit the re-drive says how much is left and reuses the session (a tool call means an assistant turn exists).
-    ...(death.kind === "turn-limit" ? { note: turnLimitPrompt(death.turns, ctx.launch.schema) } : {}),
+    note: noteFor(death, ctx),
   });
 }
 
