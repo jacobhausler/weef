@@ -144,10 +144,11 @@ function makeCase(seed: number, at: number): { readonly graph: JsonObject; reado
 /** The same case behind a choice: a step that `where` takes away, whose value nobody gives, and the texts, the shape and the
  *  default that `by` brings in. */
 function chosen(made: ReturnType<typeof makeCase>, r: Rng): ReturnType<typeof makeCase> {
+  const { context: shared } = made.graph["defaults"] as { readonly context: string };
   const nodes = [...made.graph["nodes"] as JsonObject[],
     { id: "gone", type: "gate", wait: { every_s: 1, timeout_s: 9, until_argv: ["/bin/test", "{run.nobody}"] }, where: { param: "size", in: ["l"] } },
     { id: "patched", type: "echo", output: "plain", by: { size: { s: { output: "colour {run.colour}" } } } },
-    { id: "shaped", type: "agent", goal: "go", shape: r.pick(SHAPES), by: { size: { s: { shape: r.pick(SHAPES), ...(r.chance(0.5) ? { context: "in {run.colour}" } : {}) }, l: { shape: "build" } } } },
+    { id: "shaped", type: "agent", goal: "go", shape: r.pick(SHAPES), by: { size: { s: { shape: r.pick(SHAPES), ...(r.chance(0.5) ? { context: `${r.pick(["in", shared])} {run.colour}` } : {}) }, l: { shape: "build" } } } },
     { id: "asks", type: "gate", question: "which?", options: ["none"], by: { size: { s: { options: ["take {run.colour}", "no"], default_option: "take {run.colour}" } } } }];
   const values = { ...made.values, colour: `blue${r.pick(ANYTHING)}` };
   const params = { size: { kind: "tune", domain: ["s", "l"], default: "s" }, nobody: { kind: "pin" }, ...Object.fromEntries(Object.keys(values).map((key) => [key, { kind: "pin" }])) };

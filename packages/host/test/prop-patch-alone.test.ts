@@ -45,7 +45,7 @@ test("a patch of one step starts that step alone again, and no step is told the 
 
 test("a graph saved from a run has the value of that run in its shared context, as in its steps", async () => {
   const at = box();
-  const file = at.graph([agent("plan"), agent("publish", { after: ["plan"], goal: "Publish on {run.TOPIC}." })], { defaults: { context: SHARED, reasoning: "low" } });
+  const file = at.graph([agent("plan"), agent("publish", { after: ["plan"], goal: "Publish on {run.TOPIC}." })], { defaults: { context: SHARED, reasoning: "low" }, run_context: { defaults: { TOPIC: "fog" } } });
   const { run } = await at.ok("run", file, "--values", '{"TOPIC":"rain"}');
   await at.ok("wait", run);
   await at.ok("save", "kept", "--run", run);
