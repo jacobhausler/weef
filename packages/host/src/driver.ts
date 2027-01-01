@@ -10,6 +10,7 @@ import * as Result from "effect/Result";
 import * as Schedule from "effect/Schedule";
 import { drive, view, type Command, type Harness, type ProbeResult, type Prompt, type Receipt, type Run, type Want } from "@weefco/weef-core";
 import { idIn, type Allowed } from "./approval.ts";
+import { RUN_ENV, SEAT_ENV } from "./asker.ts";
 import { NO_FOLDER_FILES } from "./adapter.ts";
 import { capOf, readConfig } from "./config.ts";
 import { endLeft, runCheck, runCommand } from "./exec.ts";
@@ -30,11 +31,6 @@ const LOOK = "100 millis";
 const WATCH = "50 millis";
 /** How long a driver may take to come up before another is tried. */
 const START = "3 seconds";
-
-/** What a process of a run finds of it: the run's id, which tells a run it starts that it is nested, and for an agent the seat
- *  that it may lend. */
-export const RUN_ENV = "WEEF_RUN";
-export const SEAT_ENV = "WEEF_SEAT";
 
 /** What `drive` is given for a run: its store, harness, checks, commands and seats; this process is set for that run from then on. */
 export const harnessFor = (id: string, dir: string, store: Store): Effect.Effect<Harness, Refused> => Effect.gen(function* () {

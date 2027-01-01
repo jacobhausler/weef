@@ -69,7 +69,7 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/dev.weef.tick.plist
 
 ## Agents that call weef from inside a run
 
-An agent of a run may call weef itself, with the `WEEF_HOME` it was started with or one of its own. An agent may not stop, kill, amend, retry or release the run it works for, nor one above it in the chain of runs that started it; weef refuses with `own_run`. These guards stop accidents and careless graphs. An agent has a shell and can take `WEEF_RUN` out of its environment, so they are no sandbox.
+An agent of a run may call weef itself, with the `WEEF_HOME` it was started with or one of its own. An agent may not stop, kill, amend, retry or release the run it works for, nor one above it in the chain of runs that started it; weef refuses with `own_run`. It knows an agent by `WEEF_RUN` in the environment. On Hermes Agent the gateway runs the commands of an agent, and they do not find that variable: there weef goes by the session that the command finds, for as long as the program of its agent runs. Its sub-agents count as the agent. Whoever goes on in that session later does not. While the store of Hermes cannot be read, no session counts as one. These guards stop accidents and careless graphs. An agent has a shell and can change its environment, so they are no sandbox.
 
 ## Exit codes of the command
 
