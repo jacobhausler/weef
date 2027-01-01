@@ -45,13 +45,16 @@ export const endLeft: NonNullable<Talk["endLeft"]> = async (sessions) => {
   const places = new Map<string, EndedSession[]>();
   for (const one of sessions) places.set(placeOf(one), [...(places.get(placeOf(one)) ?? []), one]);
   const all = await Promise.all([...places].map(async ([place, mine]) => {
-    const answers = new Map<string, string | undefined>();
-    const why = await connected(place, async (call) => {
-      for (const one of mine) answers.set(one.id, await endIn(call, one).catch(whyOf));
+    const whys = new Map<string, string | undefined>();
+    const lost = await connected(place, async (call) => {
+      for (const one of mine) whys.set(one.id, await endIn(call, one).catch(whyOf));
     }, LEFT_MS).catch(whyOf);
-    return mine.map(({ id }) => ({ session: id, why: answers.has(id) ? answers.get(id) : why ?? undefined }));
+    return mine.map(({ id }) => {
+      const why = whys.has(id) ? whys.get(id) : lost;
+      return { session: id, ...(typeof why === "string" ? { why } : {}) };
+    });
   }));
-  return all.flat().map(({ session, why }) => ({ session, ...(why === undefined ? {} : { why }) }));
+  return all.flat();
 };
 
 /** Ends the commands of one session, each with its scope, and says which it could not end. */
