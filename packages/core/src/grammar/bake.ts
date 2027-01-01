@@ -7,13 +7,13 @@ import type { Dict } from "./wire.ts";
 
 // An explicit null counts as absent, so it cannot block a default.
 
-/** Whether a text begins with another one that does not end in the middle of a word there. With `rain` as a value, a step whose own
- *  context begins with `rainbow` would lose a shared `{run.TOPIC}` otherwise, and nobody would be told. */
+/** Whether a text begins with another one that ends there at the end of a word. With `rain` for `{run.TOPIC}`, a context that begins
+ *  with `rainbow` would count as one that has a shared `{run.TOPIC}` otherwise: its step would lose that, and nobody would be told. */
 const beginsWith = (text: string, start: string): boolean =>
   text.startsWith(start) && !(/[\p{L}\p{M}\p{N}_]$/u.test(start) && /^[\p{L}\p{M}\p{N}_]/u.test(text.slice(start.length)));
 
-/** A context that begins with the shared one does not get it again: as the two are written, or as they come out with `values`, which
- *  are those of the launch. */
+/** A context that begins with the shared one does not get it again. The two are compared as they come out with the `values` of the
+ *  launch, and where the shared one has none of them in it, any beginning counts. */
 export function bakeDefaults(graph: Dict, values: Readonly<Record<string, string>> = {}): Dict {
   const said = (context: string): string => String(withValues({ context }, values)["context"]);
   const defaults = obj(graph["defaults"]) ?? {};
@@ -42,7 +42,9 @@ export function bakeDefaults(graph: Dict, values: Readonly<Record<string, string
     }
     const pre = isStr(defaults["context"]) ? defaults["context"] : "";
     const own = isStr(n["context"]) ? n["context"] : "";
-    if (pre !== "" && !own.startsWith(pre) && !beginsWith(said(own), said(pre))) n["context"] = pre + (own !== "" ? `\n\n${own}` : "");
+    const shared = said(pre);
+    const has = beginsWith(said(own), shared) || (shared === pre && own.startsWith(pre));
+    if (pre !== "" && !has) n["context"] = pre + (own !== "" ? `\n\n${own}` : "");
     return n;
   });
   return { ...graph, nodes: nodes };

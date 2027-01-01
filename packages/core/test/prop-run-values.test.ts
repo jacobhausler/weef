@@ -52,13 +52,13 @@ function fillNode(node: JsonObject, values: Readonly<Record<string, string>>, sa
 
 const wordsOf = (text: string): readonly string[] => text.match(/[\p{L}\p{M}\p{N}_]+|[^\p{L}\p{M}\p{N}_]/gu) ?? [];
 
-/** What an agent reads: the shared context once, in front of its own unless that begins with it, as the two are written or, word for
- *  word, as they come out. */
+/** What an agent reads: the shared context once, in front of its own unless that begins with it, word for word, as the two come out. A
+ *  shared context without a value in it may end in the middle of a word there. */
 function told(shared: string, own: string, values: Readonly<Record<string, string>>): string {
   const all = fill(shared, values);
   const mine = fill(own, values);
   const words = wordsOf(mine);
-  return own.startsWith(shared) || wordsOf(all).every((word, at) => word === words[at]) ? mine : `${all}\n\n${mine}`;
+  return (all === shared && own.startsWith(shared)) || wordsOf(all).every((word, at) => word === words[at]) ? mine : `${all}\n\n${mine}`;
 }
 
 /** The same graph with the choice made and the values written in. An agent with a context of its own has all in it that it is told. */

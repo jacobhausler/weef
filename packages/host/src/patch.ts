@@ -4,19 +4,20 @@ import { isObject, type Json } from "./json.ts";
 import { Refused } from "./refused.ts";
 import { valuesIn } from "./values.ts";
 
-const filled = (holder: Json, values: Json): Json => withValues(holder as Parameters<typeof withValues>[0], values as Readonly<Record<string, string>>);
-
 /** The graph of a run, to be changed or saved. Its texts have their values, so its contract no longer requires any; the defaults stay
- *  for a text that is still to come. `values` are those the run was started with: its document has them in the steps, and not in the
- *  context that the steps share. */
-export function graphOf({ launch: { graph } }: Run, values?: Json): Json {
+ *  for a text that is still to come. */
+export function graphOf({ launch: { graph } }: Run): Json {
   const { run_context: contract, ...rest } = graph as Json;
   const defaults = isObject(contract) ? contract["defaults"] : undefined;
-  return {
-    ...rest,
-    ...(values !== undefined && isObject(rest["defaults"]) ? { defaults: filled(rest["defaults"], valuesIn(graph, values)) } : {}),
-    ...(defaults === undefined ? {} : { run_context: { defaults } }),
-  };
+  return defaults === undefined ? rest : { ...rest, run_context: { defaults } };
+}
+
+/** The graph of a run, to be saved and started with other `values` than the run's own: those are in the context that the steps share
+ *  too, as they are in the steps. */
+export function graphToSave(run: Run, values: unknown): Json {
+  const graph = graphOf(run);
+  const shared = graph["defaults"];
+  return isObject(shared) ? { ...graph, defaults: withValues(shared as Parameters<typeof withValues>[0], valuesIn(graph, values) as Readonly<Record<string, string>>) } : graph;
 }
 
 export function patched(run: Run, patch: unknown): Result.Result<Json, Refused> {

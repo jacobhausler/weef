@@ -71,6 +71,15 @@ test("a run whose steps have the shared context twice, as an older weef left the
   await at.ok("stop", run);
 });
 
+test("a step is told the shared context also where its own goes on with it as a longer word, and a patch of another step leaves it as it is", async () => {
+  const at = box();
+  const file = at.graph([HOLD, agent("plan", { after: ["hold"], context: "Ticket {run.N}b is mine." }), agent("publish", { after: ["plan"] })], { defaults: { context: "Ticket {run.N}" } });
+  const { run } = await at.ok("run", file, "--values", '{"N":"1"}');
+  for (const publish of [{ goal: "Publish now." }, { context: "Ticket 12 is related." }]) assert.deepEqual((await at.ok("amend", run, "--patch", JSON.stringify({ nodes: { publish } }))).changed, ["publish"]);
+  assert.deepEqual((await keptOf(at, run)).contexts, { plan: "Ticket 1\n\nTicket 1b is mine.", publish: "Ticket 1\n\nTicket 12 is related." });
+  await at.ok("stop", run);
+});
+
 test("a patch changes its step alone after a whole graph that brought a value of its own", async () => {
   const at = box();
   const nodes = [HOLD, agent("plan", { after: ["hold"] }), agent("publish", { after: ["plan"] })];
@@ -106,7 +115,7 @@ function drawn(seed: number, r: Rng): Drawn {
   const way = WAYS[seed % WAYS.length] ?? "values";
   const all: Values = { TOPIC: `rain${r.pick(["", " $& co", " {in} May", "\nand wind"])}`, WHO: r.pick(["Ann", "Bo"]) };
   const shared = r.pick(["All on {run.TOPIC}.", "{run.TOPIC}", "For {run.WHO}: {run.TOPIC}", "{run.WHO} asks.", "Plain words.", ""]);
-  const contextOf = (id: string): object => r.pick([{}, {}, { context: `Own of ${id}.` }, { context: `Own of ${id}, {run.WHO}.` }, { context: `${shared} Own of ${id}.` }, { context: `${shared}\n\n${shared}` }]);
+  const contextOf = (id: string): object => r.pick([{}, {}, { context: `Own of ${id}.` }, { context: `Own of ${id}, {run.WHO}.` }, { context: `${shared} Own of ${id}.` }, { context: `${shared}\n\n${shared}` }, { context: `${shared}s, for ${id}.` }]);
   const { nodes } = gauntletCase(seed, 3 + r.int(5)).graph as unknown as { readonly nodes: readonly Step[] };
   const steps = [agent("first", contextOf("first")), { ...HOLD, after: ["first"] }, ...nodes.map(({ rework: _loop, ...step }) => ({
     ...step, ...(step["after"] === undefined ? { after: ["hold"] } : {}), ...(step["type"] === "agent" ? contextOf(String(step["id"])) : {}),
@@ -122,8 +131,13 @@ function drawn(seed: number, r: Rng): Drawn {
   };
 }
 
-/** What a step reads as its context when it says `own`, both with or both without their values. */
-const withShared = (shared: string, own: unknown): string => typeof own !== "string" ? shared : own.startsWith(shared) ? own : `${shared}\n\n${own}`;
+/** What a step reads as its context when it says `own`. A shared context with a value at its end may not go on as a longer word there. */
+function withShared(shared: string, own: unknown, values: Values): string {
+  const [all, mine] = [fill(shared, values), typeof own === "string" ? fill(own, values) : ""];
+  if (mine === "") return all;
+  const isLonger = all !== shared && /\w$/u.test(all) && /^\w/u.test(mine.slice(all.length));
+  return mine.startsWith(all) && !isLonger ? mine : `${all}\n\n${mine}`;
+}
 
 /** A change of a step that no other draw makes, or none for a step that has nothing to say. */
 function changeOf(r: Rng, { shared, values }: Drawn, { id, type, question, goal }: Step, nth: number): Readonly<Record<string, unknown>> | undefined {
@@ -131,7 +145,7 @@ function changeOf(r: Rng, { shared, values }: Drawn, { id, type, question, goal 
   if (type === "echo") return { output: { echoed: other } };
   if (type === "gate") return question === undefined ? undefined : { question: `${other}?` };
   if (type !== "agent") return undefined;
-  const context = r.pick([undefined, null, `${other} of ${id}`, `${other}, {run.WHO}`, `${shared} ${other}`, `${shared} ${other}, {run.WHO}`, `${fill(shared, values)} ${other}`]);
+  const context = r.pick([undefined, null, `${other} of ${id}`, `${other}, {run.WHO}`, `${shared} ${other}`, `${shared} ${other}, {run.WHO}`, `${fill(shared, values)} ${other}`, `${shared}s, ${other}`, `${fill(shared, values)}s, ${other}`]);
   // A context may be as it was, so the goal is another one each time.
   return { goal: `${String(goal)} ${other}`, ...(context === undefined || (typeof context === "string" && fill(context, values).includes("{run.")) ? {} : { context }) };
 }
@@ -152,7 +166,7 @@ test("for each graph, its values and a patch of some steps, those steps are chan
     assert.deepEqual((await at.ok("diff", run, "--graph", file)).changed ?? [], [], `${what}: the graph of the run, whole`);
 
     const isAgent = ({ type }: Step): boolean => type === "agent";
-    const contexts = new Map(steps.filter(isAgent).map(({ id, context }) => [id, fill(withShared(shared, context), values)]));
+    const contexts = new Map(steps.filter(isAgent).map(({ id, context }) => [id, withShared(shared, context, values)]));
     let starts = 1;
     for (let round = 0, rounds = r.int(3); round < rounds; round += 1) {
       const nodes = Object.fromEntries(steps.flatMap((step) => {
@@ -165,10 +179,7 @@ test("for each graph, its values and a patch of some steps, those steps are chan
       assert.equal(done.again.includes("first"), "first" in nodes, `${what}: ${patch}`);
       if ("first" in nodes) starts += 1;
       assert.equal((await at.ok("wait", run)).status, "held", what);
-      for (const [id, change] of Object.entries(nodes)) if ("context" in change) {
-        const own = change["context"];
-        contexts.set(id, withShared(fill(shared, values), typeof own === "string" ? fill(own, values) : own));
-      }
+      for (const [id, change] of Object.entries(nodes)) if ("context" in change) contexts.set(id, withShared(shared, change["context"], values));
     }
     assert.equal(promptsOf(at, run, "first").length, starts, `${what}: how often the finished step ran`);
 
