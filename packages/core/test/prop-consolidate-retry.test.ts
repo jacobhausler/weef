@@ -170,7 +170,7 @@ test("a consolidate step over random commands spends what it was asked for and e
         seen.stopped += 1;
       } else if (what === 7) {
         const receipt = world.tell({ do: "retry" });
-        if ("again" in receipt) { seen.retried += 1; allowed += 1; }
+        if ("again" in receipt) { seen.retried += 1; }
       } else if (what === 8) {
         const receipt = world.tell({ do: "retry", whole: true });
         if ("again" in receipt) { seen.whole += 1; allowed += 1; }

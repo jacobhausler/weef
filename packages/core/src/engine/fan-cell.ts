@@ -73,7 +73,7 @@ export function cellRecord(cell: Cell, stamp: RecordStamp, rows: readonly Fanout
     .join(", ");
   return {
     status: "failed", output, ...stamp, errorClass: "precondition",
-    error: `no item was taken in: ${said !== "" ? said : cell.disabled ? "its inputs could not be read" : "no batch finished"}`,
+    error: `no item was taken in: ${said !== "" ? said : cell.next === 1 ? "its inputs could not be read" : "no batch finished"}`,
   };
 }
 

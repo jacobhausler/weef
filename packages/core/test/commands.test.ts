@@ -486,6 +486,37 @@ test("a whole retry asks every batch of a consolidate step again", () => {
   assert.equal(world.sent.filter(({ key }) => key.startsWith("fan#")).length, 4, "whole ran the items of a fan-out that answered again");
 });
 
+test("a retry of a consolidate step whose inputs could not be read asks its batches with them", () => {
+  const world = new World({ name: "fold", nodes: [
+    { id: "fan", type: "agent", goal: "do {item}", fanout: { goal: "do {item}", items: ["p", "q"] } },
+    agent("ctx"),
+    agent("fold", { after: ["fan", "ctx"], inputs: ["ctx.rules"], consolidate: { from: "fan", batch: 2 } }),
+  ], result: "fold" });
+  world.end("fan#0", { ok: 0 }).end("fan#1", { ok: 1 }).end("ctx#0", { rules: "count twice" });
+  assert.equal(world.record("fold")["error"], "no item was taken in: its inputs could not be read");
+  world.tell({ do: "retry" });
+  assert.deepEqual(world.atWork, ["fold#1@1"]);
+  assert.match(world.sent.at(-1)?.text ?? "", /count twice/u, "the batch was asked without its inputs");
+});
+
+test("a killed consolidate step stays down when another step is edited, and a retry asks it again", () => {
+  const world = new World({ name: "fold", nodes: [
+    { id: "fan", type: "agent", goal: "do {item}", fanout: { goal: "do {item}", items: ["p", "q", "r", "s", "t", "u"], quorum_mode: "all" } },
+    agent("fold", { after: ["fan"], consolidate: { from: "fan", batch: 2 } }),
+    agent("next", { after: ["fold"] }), agent("side"),
+  ], result: "next" });
+  for (const at of [0, 1, 2, 3]) world.end(`fan#${String(at)}`, { ok: at });
+  world.end("fold#1", { consolidated: 2 });
+  world.tell({ do: "kill", step: "fold" });
+  world.amend((graph) => { goalOf(graph, "side", "another"); });
+  world.end("fan#4", { ok: 4 }).end("fan#5", { ok: 5 });
+  assert.deepEqual(world.atWork, ["side#0@1"], "a killed step was started again");
+  assert.equal(world.state("fold"), "partial");
+  world.end("side#0@1");
+  assert.deepEqual(steps(world.tell({ do: "retry" })), ["fold", "next"]);
+  assert.deepEqual(world.atWork, ["fold#3@2", "fold#4@2"]);
+});
+
 test("an edited consolidate step is asked to fold the answers that its fan-out has", () => {
   const world = new World({ name: "fold", nodes: [
     { id: "fan", type: "agent", goal: "do {item}", fanout: { goal: "do {item}", items: ["p", "q"] } },

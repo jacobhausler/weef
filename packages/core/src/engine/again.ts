@@ -56,11 +56,10 @@ export function retried(stored: RunWave, graph: Graph, whole: boolean): Again {
   const fans = fansOf(graph.nodes);
   const again: NodeId[] = [];
   for (const [id, record] of [...wave.records]) {
-    const cell = [...wave.cells.values()].find((each) => each.partner === id);
-    // A consolidate step whose source answered and whose batch died is asked again, also when it is `partial`.
-    const lost = cell !== undefined && served(wave.records.get(cell.fan)?.status) && cell.finals.some(({ status }) => !served(status));
+    // A consolidate step is `partial` only when it lost answers.
+    const lost = record.status === "partial" && [...wave.cells.values()].some(({ partner }) => partner === id);
     // An answer that a dying step left can read `done`: that step has not failed.
-    if (states.get(id) === "done" || (record.status !== "failed" && !(lost && record.status === "partial"))) continue;
+    if (states.get(id) === "done" || (record.status !== "failed" && !lost)) continue;
     pay(wave, id, record);
     // Only the rows of a fan-out are its items'; another step may have answered with the same name.
     if (!whole && fans.has(id) && closedRows(record).some((row) => served(row.status))) reopen(wave, id, record, (row) => served(row.status));
@@ -78,10 +77,13 @@ export function retried(stored: RunWave, graph: Graph, whole: boolean): Again {
     if (!again.includes(cell.partner)) continue;
     const source = wave.records.get(fan);
     // A consolidate step's batches that answered stand while their rows do; `settled` folds the rest of the items again.
-    if (!whole && (served(source?.status) || wave.rows.has(fan))) continue;
+    if (!whole && !unread(cell) && (served(source?.status) || wave.rows.has(fan))) {
+      wave.cells.set(fan, { ...cell, disabled: false });
+      continue;
+    }
     payBatches(wave, cell);
     wave.cells.delete(fan);
-    if (whole && source !== undefined) {
+    if (source !== undefined && served(source.status)) {
       pay(wave, fan, source);
       reopen(wave, fan, source, () => true);
     }
@@ -161,7 +163,7 @@ export function amended(stored: RunWave, from: JsonObject, to: JsonObject, spent
   }
   for (const table of [wave.rows, wave.plans, wave.drain]) for (const id of [...table.keys()]) if (!stands(id)) table.delete(id);
   for (const [fan, cell] of [...wave.cells]) {
-    if (stands(fan) && stands(cell.partner)) continue;
+    if (stands(fan) && stands(cell.partner) && (!unread(cell) || wave.records.has(cell.partner))) continue;
     payBatches(wave, cell);
     wave.cells.delete(fan);
     // The new consolidate step wants the rows of a fan-out that may be over: its record is opened, and it closes again at once.
@@ -190,6 +192,9 @@ export function amended(stored: RunWave, from: JsonObject, to: JsonObject, spent
     again: [...again], ended, discarded, added, changed, removed, changedFields, keepRunning, invalidated, affected, pending,
   };
 }
+
+/** Its inputs could not be read, so no batch ever had them; a kill only closes a cell that has begun one. */
+const unread = (cell: Cell): boolean => cell.disabled && cell.next === 1;
 
 /** A fan-out that is over, back to the rows it keeps; the rest of its items start again. */
 function reopen(wave: WaveState, id: NodeId, record: NodeRecord, keeps: (row: FanoutRow) => boolean): void {
@@ -223,9 +228,8 @@ function settled(wave: WaveState, gone: readonly NodeId[], goesOn: boolean): Wav
 function idle(wave: WaveState, cell: Cell, again: boolean): Cell {
   const running = new Set([...wave.live.values()].flatMap((child) => child.kind === "batch" && child.node.id === cell.partner ? [child.index] : []));
   const finals = cell.finals.filter(({ status }) => served(status));
-  const keptFinal = new Set(finals.map(({ batch }) => batch));
-  for (const { batch, spend = 0, attempts = 0 } of cell.finals) if (!keptFinal.has(batch)) add(wave, cell.partner, { spend, attempts });
-  const kept = new Set([...running, ...keptFinal]);
+  for (const { status, spend = 0, attempts = 0 } of cell.finals) if (!served(status)) add(wave, cell.partner, { spend, attempts });
+  const kept = new Set([...running, ...finals.map(({ batch }) => batch)]);
   const planned = cell.planned.filter(({ batch }) => kept.has(batch));
   const owed = again && new Set([...finals, ...planned].flatMap(({ items }) => items)).size < cell.dispatched;
   if (owed) {
@@ -235,7 +239,7 @@ function idle(wave: WaveState, cell: Cell, again: boolean): Cell {
       reopen(wave, cell.fan, source, () => true);
     }
   }
-  return { ...cell, disabled: owed ? false : cell.disabled, finals, planned, pending: running.size > 0 ? cell.pending : [], inflight: running.size };
+  return { ...cell, finals, planned, pending: running.size > 0 ? cell.pending : [], inflight: running.size };
 }
 
 function pay(wave: WaveState, id: NodeId, { spend = 0, attempts = 0 }: NodeRecord): void {
