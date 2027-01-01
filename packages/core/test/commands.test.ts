@@ -636,6 +636,7 @@ test("a consolidate step that starts over waits for a step that a caught failure
 });
 
 test("a consolidate step that starts over begins once `on_fail` has caught a failure before it, as any other step does", () => {
+  const waits = (world: World, id: string): unknown => { const step = world.view.steps.find((one) => one.id === id); return step?.state === "pending" && step.waitsFor; };
   for (const on_fail of ["skip", "fixer"]) for (const reads of ["ctx", "behind"]) {
     const needs = { after: ["fan", reads], inputs: [`${reads}.rules`] };
     const world = new World({ name: "fold", nodes: [
@@ -647,12 +648,20 @@ test("a consolidate step that starts over begins once `on_fail` has caught a fai
     assert.equal(world.record("fold")["error"], "no item was taken in: its inputs could not be read");
     assert.deepEqual([...steps(world.tell({ do: "retry" }))].sort(), ["fold", "slow", "up"]);
     world.end("up#0@1").end("ctx#0@1", "dies");
-    assert.deepEqual([world.atWork, world.state("fold")], [["slow#0@1"], "pending"], `${on_fail}, ${reads}`);
+    assert.deepEqual([world.atWork, waits(world, "fold"), waits(world, "plain")], [["slow#0@1"], [reads], [reads]], `${on_fail}, ${reads}`);
     world.end("slow#0@1");
     assert.deepEqual([...world.atWork].sort(), [...(on_fail === "fixer" ? ["fixer#0@1"] : []), "fold#1@1", "plain#0@1"], `${on_fail}, ${reads}`);
     for (const key of world.atWork) world.end(key);
     assert.deepEqual([world.state("ctx"), world.state("fold"), world.view.state === "over" && world.view.verdict], ["skipped", "done", "done"]);
   }
+  const skipped = new World({ name: "fold", nodes: [
+    agent("route"), { id: "fan", type: "agent", goal: "do {item}", after: ["route"], when: "out.route.go == true", skip_ok: true, fanout: { goal: "do {item}", items: ["p", "q"] } },
+    agent("ctx", { on_fail: "skip" }), agent("slow"), agent("fold", { after: ["fan", "ctx"], consolidate: { from: "fan", batch: 2 } }), agent("plain", { after: ["fan", "ctx"] }),
+  ], result: "slow" });
+  skipped.end("route#0", { go: false }).end("ctx#0", "dies");
+  assert.deepEqual([skipped.atWork, waits(skipped, "fold"), waits(skipped, "plain")], [["slow#0"], ["ctx"], ["ctx"]]);
+  skipped.end("slow#0");
+  assert.deepEqual([skipped.state("fold"), skipped.view.state === "over" && skipped.view.verdict], ["skipped", "done"]);
 });
 
 /** What a fan-out promises, and what becomes of that once it is over. Some of its items have no answer: the quorum or the budget was there first. */
