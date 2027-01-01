@@ -231,11 +231,28 @@ export function materialize(input: unknown, args: LaunchArgs, env: ValidateEnv):
   const rows = judged.warnings.filter((row): row is GraphWarning => typeof row !== "string");
   return {
     ok: true,
-    warnings: [...strings, ...rows, ...cutWidths(concrete, env.caps)],
+    warnings: [...strings, ...rows, ...keptRefs(concrete, args.everyText), ...cutWidths(concrete, env.caps)],
     graph: concrete,
     programs: judged.programs,
     bindings: stamped,
   };
+}
+
+/** Says where a `{run.KEY}` stays in what a gate offers or an echo says. Whoever writes one there wants it filled, and nothing
+ *  else would say that it is not: a `when` on the filled text is only never met. */
+function keptRefs(graph: MutableJsonObject, every: LaunchArgs["everyText"]): readonly GraphWarning[] {
+  return nodesOf(graph).flatMap((node) => {
+    const places = fillsAll(String(node["id"]), every) ? [] : operativeEntries(node).filter(({ role }) => role === "literal")
+      .map(({ field, text }) => ({ field, text, why: "only a saved graph has this place filled, so save this graph and start the saved one, or write the value in" }));
+    const { type, output } = node;
+    if (type === "echo" && output !== undefined && !isStr(output)) {
+      places.push({ field: "output", text: JSON.stringify(output), why: "an output is filled only where it is one text, so write the value in" });
+    }
+    return places.flatMap(({ field, text, why }) => {
+      const kept = [...new Set([...text.matchAll(RUN_REF)].flatMap(([ref, key = ""]) => RUN_KEY_OK.test(key) ? [ref] : []))];
+      return kept.length === 0 ? [] : [{ node: node["id"] as GraphWarning["node"], field, msg: `keeps ${kept.join(" and ")} as it is written: ${why}` }];
+    });
+  });
 }
 
 /** Says that the graph gets less than it asks for. Nothing else would: the run is only slower, and a fan-out that does not

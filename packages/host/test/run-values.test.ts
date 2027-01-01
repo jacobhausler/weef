@@ -551,3 +551,29 @@ test("a check that nobody gave values to judges what is known, and names no valu
   const given = await at.weef("run", "--from", "program", "--values", '{"prog":"nowhere-to-be-found"}', "--dry-run");
   assert.match(given.out.refused.error, /argv\[0\] "nowhere-to-be-found" is not resident/u);
 });
+
+test("a graph file warns of each option, default and echo output whose `{run.KEY}` stays, and a saved graph of none that it fills", async () => {
+  const at = atWith();
+  await at.ok("save", "inner", at.file("inner.json", { name: "inner", nodes: [{ id: "e", type: "echo", output: "inner {run.v}" }] }));
+  const nodes = [
+    { id: "ask", type: "gate", question: "Ship {run.v}?", options: ["ship {run.v}", "hold", "{run.v} or {run.w}"], default_option: "ship {run.v}", hold_timeout: 9 },
+    { id: "own", type: "echo", output: "own {run.v}" },
+    { id: "deep", type: "echo", output: { said: ["{run.v}"] } },
+    { id: "plain", type: "echo", output: "nothing" },
+  ];
+  const way = "only a saved graph has this place filled, so save this graph and start the saved one, or write the value in";
+  const deep = "node deep: output: keeps {run.v} as it is written: an output is filled only where it is one text, so write the value in";
+  const kept = [
+    `node ask: options[0]: keeps {run.v} as it is written: ${way}`, `node ask: options[2]: keeps {run.v} and {run.w} as it is written: ${way}`,
+    `node ask: default_option: keeps {run.v} as it is written: ${way}`, `node own: output: keeps {run.v} as it is written: ${way}`, deep,
+  ];
+  for (const [name, more] of [["lone", {}], ["around", { include: [{ as: "sub", use: "inner" }] }]] as const) {
+    const file = at.file(`${name}.json`, { name, ...more, nodes });
+    assert.deepEqual((await at.ok("validate", file)).warnings, kept, name);
+    assert.deepEqual((await at.ok("run", file, "--values", '{"v":"9","w":"8"}', "--dry-run")).warnings, kept, name);
+    assert.deepEqual((await at.ok("run", file, "--values", '{"v":"9","w":"8"}')).warnings, kept, name);
+    // Saved, it has its places filled, and what it says of them is true.
+    assert.deepEqual((await at.ok("save", name, file)).warnings, [deep], name);
+    assert.deepEqual((await at.ok("run", "--from", name, "--values", '{"v":"9","w":"8"}')).warnings, [deep], name);
+  }
+});
