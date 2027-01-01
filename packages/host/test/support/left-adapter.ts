@@ -25,10 +25,12 @@ export default {
       if (says === "nothing") return [];
       const answers: { readonly session: string; readonly why?: string }[] = [];
       for (const { id, beforeMs } of sessions) {
+        // What comes up after this list is not in it.
+        const rows = rowsIn(home).filter(({ session, sinceMs }) => session === id && sinceMs <= beforeMs);
         await sleep(Math.min(Number(process.env["LEFT_MS"] ?? 0), Math.max(0, end - Date.now())));
-        if (says === "no" || Date.now() >= end) { answers.push({ session: id, why: says === "no" ? "the harness refused to end it" : "the harness did not get to it" }); continue; }
-        for (const { pid, sinceMs, session } of rowsIn(home)) if (session === id && sinceMs <= beforeMs) killGroup(pid);
-        answers.push({ session: id });
+        const why = says === "no" ? "the harness refused to end it" : Date.now() >= end ? "the harness did not get to it" : undefined;
+        if (why === undefined) for (const { pid } of rows) killGroup(pid);
+        answers.push({ session: id, ...(why === undefined ? {} : { why }) });
       }
       return answers;
     },

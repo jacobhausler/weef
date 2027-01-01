@@ -151,6 +151,16 @@ test("a kill that is told together with the end of a round ends what its agent l
   assert.deepEqual([at.living().length, await at.notes(run)], [0, []]);
 });
 
+test("a stop waits for its agents to go before it has ended what they left, which is one call for all of them", async (t) => {
+  const steps = ["a", "b", "c", "d"];
+  // Each goes on leaving one after the other.
+  const at = leaving(t, { "*": { ...WAITS, leaves: 40 } }, { LEFT_MS: "300" });
+  const run = await at.start(steps.map((id) => agent(id)));
+  await Promise.all(steps.map((id) => at.has(`${id}#0`)));
+  assert.equal((await at.ok("stop", run)).atWork, undefined);
+  assert.deepEqual([at.living().length, at.asked().map((sessions) => sessions.length)], [0, [4]]);
+});
+
 test("a slow harness is asked for the agent at work first and then for the newest, and holds up no stop", async (t) => {
   const at = leaving(t, { "a#0": WAITS, "*": ENDS }, { LEFT_MS: "3500" });
   const steps = ["b", "c", "d", "e"];
