@@ -116,7 +116,7 @@ function drawn(seed: number, r: Rng): Drawn {
   const way = WAYS[seed % WAYS.length] ?? "values";
   const all: Values = { TOPIC: `rain${r.pick(["", " $& co", " {in} May", "\nand wind"])}`, WHO: r.pick(["Ann", "Bo"]) };
   const shared = r.pick(["All on {run.TOPIC}.", "{run.TOPIC}", "For {run.WHO}: {run.TOPIC}", "{run.WHO} asks.", "Plain words.", ""]);
-  const contextOf = (id: string): object => r.pick([{}, {}, { context: `Own of ${id}.` }, { context: `Own of ${id}, {run.WHO}.` }, { context: `${shared} Own of ${id}.` }, { context: `${shared}\n\n${shared}` }, { context: `${shared}s, for ${id}.` }]);
+  const contextOf = (id: string): object => r.pick([{}, {}, { context: `Own of ${id}.` }, { context: `Own of ${id}, {run.WHO}.` }, { context: `${shared} Own of ${id}.` }, { context: `${shared}\n\n${shared}` }, { context: `${shared}s, for ${id}.` }, { context: `${shared}-Marie, for ${id}.` }]);
   const { nodes } = gauntletCase(seed, 3 + r.int(5)).graph as unknown as { readonly nodes: readonly Step[] };
   const steps = [agent("first", contextOf("first")), { ...HOLD, after: ["first"] }, ...nodes.map(({ rework: _loop, ...step }) => ({
     ...step, ...(step["after"] === undefined ? { after: ["hold"] } : {}), ...(step["type"] === "agent" ? contextOf(String(step["id"])) : {}),
@@ -132,12 +132,12 @@ function drawn(seed: number, r: Rng): Drawn {
   };
 }
 
-/** What a step reads as its context when it says `own`. A shared context with a value at its end may not go on as a longer word there. */
+/** What a step reads as its context when it says `own`. Behind a shared context with a value in it may come punctuation and then a space. */
 function withShared(shared: string, own: unknown, values: Values): string {
   const [all, mine] = [fill(shared, values), typeof own === "string" ? fill(own, values) : ""];
   if (mine === "") return all;
-  const isLonger = all !== shared && /\w$/u.test(all) && /^\w/u.test(mine.slice(all.length));
-  return mine.startsWith(all) && !isLonger ? mine : `${all}\n\n${mine}`;
+  const goesOn = all !== shared && !/^[.,:;!?-]*(?:\s|$)/u.test(mine.slice(all.length));
+  return mine.startsWith(all) && !goesOn ? mine : `${all}\n\n${mine}`;
 }
 
 /** A change of a step that no other draw makes, or none for a step that has nothing to say. */
@@ -146,7 +146,7 @@ function changeOf(r: Rng, { shared, values }: Drawn, { id, type, question, goal 
   if (type === "echo") return { output: { echoed: other } };
   if (type === "gate") return question === undefined ? undefined : { question: `${other}?` };
   if (type !== "agent") return undefined;
-  const context = r.pick([undefined, null, `${other} of ${id}`, `${other}, {run.WHO}`, `${shared} ${other}`, `${shared} ${other}, {run.WHO}`, `${fill(shared, values)} ${other}`, `${shared}s, ${other}`, `${fill(shared, values)}s, ${other}`]);
+  const context = r.pick([undefined, null, `${other} of ${id}`, `${other}, {run.WHO}`, `${shared} ${other}`, `${shared} ${other}, {run.WHO}`, `${fill(shared, values)} ${other}`, `${shared}s, ${other}`, `${fill(shared, values)}s, ${other}`, `${fill(shared, values)}-Marie, ${other}`]);
   // A context may be as it was, so the goal is another one each time.
   return { goal: `${String(goal)} ${other}`, ...(context === undefined || (typeof context === "string" && fill(context, values).includes("{run.")) ? {} : { context }) };
 }

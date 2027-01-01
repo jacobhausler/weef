@@ -7,10 +7,11 @@ import type { Dict } from "./wire.ts";
 
 // An explicit null counts as absent, so it cannot block a default.
 
-/** Whether a text begins with another one that ends there at the end of a word. With `rain` for `{run.TOPIC}`, a context that begins
- *  with `rainbow` would count as one that has a shared `{run.TOPIC}` otherwise: its step would lose that, and nobody would be told. */
+/** Whether a text begins with another one and goes on behind it with a space or a new line, or not at all, after punctuation if there is
+ *  any. A doubt counts as no: with `Ask {run.WHO}` and Ann, a step that begins with `Ask Ann-Marie` would lose the shared context, and
+ *  nobody would be told. The other mistake says a sentence twice. */
 const beginsWith = (text: string, start: string): boolean =>
-  text.startsWith(start) && !(/[\p{L}\p{M}\p{N}_]$/u.test(start) && /^[\p{L}\p{M}\p{N}_]/u.test(text.slice(start.length)));
+  text.startsWith(start) && (/\s$/u.test(start) || /^\p{P}*(?:\s|$)/u.test(text.slice(start.length)));
 
 /** A context that begins with the shared one does not get it again. The two are compared as they come out with the `values` of the
  *  launch, and where the shared one has none of them in it, also as they are written, when any beginning counts. */

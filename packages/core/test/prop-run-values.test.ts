@@ -17,7 +17,7 @@ const SUFFIXES = ["", " two words", "; semi", " 'one'", ' "two"'] as const;
 const ANYTHING = [" why does {run.*} fail?", "{run.", " {run.beta_2}", " {x} }{", "\n{run.a b}\n", ' "{run.}" \'{\''] as const;
 
 /** Values and words that begin alike, one in the middle of another too, so that two contexts often do so only with their values. */
-const ALIKE = ["rain", "rainbow", "rain falls", "1", "12", "e", "e\u0301", "e\u0301te", "\u96e8", "\u96e8\u5929", "\u{1d49c}\u{1d49c}"] as const;
+const ALIKE = ["rain", "rainbow", "rain-soaked", "rain falls", "rain.", "1", "12", "1.2", "e", "e\u0301", "e\u0301te", "\u96e8", "\u96e8\u5929", "\u{1d49c}\u{1d49c}"] as const;
 
 type JsonObject = { [key: string]: unknown };
 
@@ -50,15 +50,14 @@ function fillNode(node: JsonObject, values: Readonly<Record<string, string>>, sa
   if (isObj(close)) node["bead_close"] = Object.fromEntries(Object.entries(close).map(([key, text]) => [key, fill(String(text), values)]));
 }
 
-const wordsOf = (text: string): readonly string[] => text.match(/[\p{L}\p{M}\p{N}_]+|[^\p{L}\p{M}\p{N}_]/gu) ?? [];
-
-/** What an agent reads: the shared context once, in front of its own unless that begins with it, word for word, as the two come out. A
- *  shared context without a value in it may end in the middle of a word there. */
+/** What an agent reads: the shared context once, in front of its own unless that begins with it as the two come out. Up to the next space
+ *  there may only be punctuation behind it then, but for a shared context without a value in it. */
 function told(shared: string, own: string, values: Readonly<Record<string, string>>): string {
   const all = fill(shared, values);
   const mine = fill(own, values);
-  const words = wordsOf(mine);
-  return (all === shared && own.startsWith(shared)) || wordsOf(all).every((word, at) => word === words[at]) ? mine : `${all}\n\n${mine}`;
+  const [rest = ""] = mine.slice(all.length).split(/\s/u);
+  const isWhole = mine.startsWith(all) && (all.trimEnd() !== all || [...rest].every((letter) => /\p{P}/u.test(letter)));
+  return (all === shared && own.startsWith(shared)) || isWhole ? mine : `${all}\n\n${mine}`;
 }
 
 /** The same graph with the choice made and the values written in. An agent with a context of its own has all in it that it is told. */
@@ -373,9 +372,17 @@ test("a graph that includes a saved graph fills the saved steps only, and leaves
   assert.equal(nodes.find((node) => node["id"] === "sub__e")?.["output"], "said v");
 });
 
-test("a value that goes on with the last word of a shared context without one leaves that in front", () => {
-  const graph = { name: "brief", defaults: { context: "Be brief" }, nodes: [{ id: "a", type: "agent", goal: "go", context: "{run.how}" }] };
-  const opened = open(graph, opening({ runContext: { how: "Be briefer than that." } }), host);
-  assert.ok("run" in opened, "refused" in opened ? opened.refused.error : "");
-  assert.deepEqual(contextsIn(opened.run.launch.graph as JsonObject), ["Be brief\n\nBe briefer than that."]);
+test("a context that only seems to begin with the shared one, once the values are in, has that in front", () => {
+  for (const [shared, own, value, isBoth] of [
+    ["Be brief", "{run.it}", "Be briefer than that.", true],
+    ["Ask {run.it}", "Ask Ann-Marie first.", "Ann", true],
+    ["Use node {run.it}.", "Use node 1.2 only.", "1", true],
+    ["All on {run.it}", "All on rain. Be loud.", "rain", false],
+  ] as const) {
+    const graph = { name: "alike", defaults: { context: shared }, nodes: [{ id: "a", type: "agent", goal: "go", context: own }] };
+    const opened = open(graph, opening({ runContext: { it: value } }), host);
+    assert.ok("run" in opened, "refused" in opened ? opened.refused.error : "");
+    const [all, mine] = [shared, own].map((text) => fill(text, { it: value }));
+    assert.deepEqual(contextsIn(opened.run.launch.graph as JsonObject), [isBoth ? `${String(all)}\n\n${String(mine)}` : mine]);
+  }
 });
