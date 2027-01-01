@@ -152,7 +152,8 @@ function paramsErrors(graph: Dict): GraphError[] {
   const declared = new Set(Object.keys(p).filter((k) => RUN_KEY_OK.test(k)));
   const dead = sortedOf([...declared].filter((k) => !referenced.has(k)));
   if (dead.length > 0) E("params", `declared slot(s) ${pyList(dead)} never referenced as {run.KEY} in operative text nor used by a where/by gate — bind what you declare`);
-  const undeclared = sortedOf([...referenced].filter((k) => !declared.has(k)));
+  // A bead_close ref is checked on the steps that survive where/by, in the launch door.
+  const undeclared = sortedOf([...referKeys(graph, { beadClose: false })].filter((k) => !declared.has(k)));
   if (undeclared.length > 0) E("params", `operative {run.KEY} ref(s) ${pyList(undeclared)} are not declared — with a params block the contract is TOTAL: declare every binding the nodes consume`);
   for (const n of nodes) {
     const at = `nodes.${pyStr(n["id"] ?? null)}`;

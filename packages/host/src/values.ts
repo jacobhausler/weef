@@ -17,7 +17,7 @@ function withTexts(step: Json, change: (text: string, core: boolean) => string):
     ...some(some(step, ["goal", "context", "question", "profile", "repo"], true), type === "echo" ? ["output"] : [], false),
     ...(options === undefined ? {} : { options: each(options) }),
     ...(isObject(wait) && "until_argv" in wait ? { wait: { ...wait, until_argv: each(wait["until_argv"]) } } : {}),
-    ...(isObject(close) ? { bead_close: some(close, ["store", "id", "actor"], false) } : {}),
+    ...(isObject(close) ? { bead_close: some(close, ["store", "id", "actor"], true) } : {}),
     ...(isObject(fanout) ? { fanout: {
       ...some(fanout, ["goal"], true),
       ...(Array.isArray(fanout["items"]) ? { items: fanout["items"].map((item: unknown) => isObject(item) ? some(item, ["goal"], true) : item) } : {}),
@@ -56,6 +56,13 @@ function ownValues({ params, run_context: contract }: Json): Json {
   const defaults = isObject(contract) ? contract["defaults"] : undefined;
   return isObject(defaults) ? defaults : {};
 }
+
+/** What the `profile` of a step becomes that reads one of the `guesses` of a check: no host can say whether it has that one. */
+export const guessedProfiles = (graph: Json, guesses: Json): readonly { readonly step: string; readonly profile: string }[] => stepsOf(graph).flatMap((step) =>
+  !isObject(step) ? [] : [step, ...Object.values(isObject(step["by"]) ? step["by"] : {}).flatMap((cases) => isObject(cases) ? Object.values(cases) : [])].flatMap((one) => {
+    const text = isObject(one) ? one["profile"] : undefined;
+    return typeof text === "string" && put(text, guesses) !== text ? [{ step: String(step["id"]), profile: put(text, valuesIn(graph, guesses)) }] : [];
+  }));
 
 export const valuesIn = (graph: Json, context: unknown): Json => ({ ...ownValues(graph), ...(isObject(context) ? context : {}) });
 
