@@ -200,6 +200,8 @@ export const judged = (source: Source, launch: Launch, dir = join(runsRoot(), "n
     warnings: [
       ...(absent === undefined ? [] : [absent]),
       ...source.notes, ...(unused.length === 0 ? [] : [`values: no text of the graph uses ${unused.join(", ")}`]),
+      // The steps the adapter would look into the home of were left out of its judge, and their other harness checks did not run.
+      ...(adapter.judge === undefined ? [] : rendered.map(({ step, profile }) => `step '${step}' was not judged by the harness: its profile '${profile}' came from a value nobody gave`)),
       ...made.warnings.map((row) => typeof row === "string" ? row : wordsOf(row)), ...(now.state === "over" ? [`the run is over as soon as it starts: ${now.why}${said === undefined ? "" : `: ${said}`}`] : []),
     ],
   };

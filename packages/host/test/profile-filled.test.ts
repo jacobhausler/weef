@@ -26,6 +26,8 @@ test("a profile named from the run context is filled before it is judged, for a 
   assert.equal(withValue.code, 0, JSON.stringify(withValue.out));
   const withoutValue = await at.weef("validate", file);
   assert.equal(withoutValue.code, 0, JSON.stringify(withoutValue.out));
+  assert.match(JSON.stringify(withoutValue.out.warnings), /step 'one' was not judged by the harness/u);
+  assert.doesNotMatch(JSON.stringify(withValue.out.warnings), /not judged/u);
   const ghost = await at.weef("validate", file, "--values", '{"who":"ghost"}');
   assert.equal(ghost.code, 2, JSON.stringify(ghost.out));
   assert.match(ghost.out.refused.error, /profile 'ghost' cannot be used/u);
