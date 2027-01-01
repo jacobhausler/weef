@@ -51,7 +51,7 @@ test("marks tell the same words twice and one inside the other apart, live and i
   const second = await at.steer(run, "a", "use the small font");
   const inner = await at.steer(run, "a", "the small font");
   assert.equal(first.delivered, true);
-  assert.match(first.says, /reads it at its next tool call, if it makes another one; status says whether it did/u);
+  assert.match(first.says, /reads it at its next tool call, if it makes another one; status shows what is known/u);
   at.deaf(true);
   const lost = await at.steer(run, "a", "lost words");
   assert.equal(lost.delivered, false);

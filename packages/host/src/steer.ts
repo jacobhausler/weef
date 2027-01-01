@@ -91,7 +91,7 @@ export const steerStep = (run: string, id: string, text: string, revision?: numb
   const missed = tried.filter((one): one is readonly [string, string] => one[1] !== undefined);
   const delivered = working.length > 0 && missed.length === 0;
   const says = [
-    ...(delivered ? [`${id} has it; it reads it at its next tool call, if it makes another one; status says whether it did`] : []),
+    ...(delivered ? [`${id} has it; it reads it at its next tool call, if it makes another one; status shows what is known`] : []),
     ...(missed.length > 0 ? ["kept for the next prompt of the agent, if it needs one"] : []),
     ...(step.state === "pending" || step.items?.some(({ state }) => state === "pending") === true ? ["an agent that starts later gets it with its first prompt"] : []),
     ...(isHeld ? ["the run goes on once its gate is answered"] : isDriven(dir) ? [] : ["nothing drives the run now: wait takes it up"]),
