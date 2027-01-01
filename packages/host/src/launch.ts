@@ -6,8 +6,9 @@ import * as Result from "effect/Result";
 import { agentLaunchOf, hostEnv, localFiles, open, toGraph, view, type Opening, type Run, want } from "@weefco/weef-core";
 import type { Adapter, Judging } from "./adapter.ts";
 import { allowedIn, type Yes } from "./approval.ts";
+import { whoAsks } from "./asker.ts";
 import { capOf, readConfig } from "./config.ts";
-import { RUN_ENV, SEAT_ENV, startDriver } from "./driver.ts";
+import { startDriver } from "./driver.ts";
 import { harnessOf, homeNow, wayTo } from "./harnesses.ts";
 import type { Inner } from "./include.ts";
 import { isObject, type Json } from "./json.ts";
@@ -210,16 +211,18 @@ export const startable = (...asked: Parameters<typeof judged>): ReturnType<typeo
 /** An agent, a command or a check of a run may start a run, and anything of that one may start one too, which has to end somewhere. */
 const DEEPEST = 3;
 
-const depthNow: Effect.Effect<{ readonly depth: number; readonly parent?: string }, Refused> = Effect.gen(function* () {
-  const parent = process.env[RUN_ENV];
-  if (!parent) return { depth: 1 };
+/** What a run keeps of whoever starts it. */
+const startedBy: Effect.Effect<Pick<About, "depth" | "parent" | "lender">, Refused> = Effect.gen(function* () {
+  const asker = yield* whoAsks;
+  if (asker === undefined) return { depth: 1 };
+  const { run: parent, seat } = asker;
   const says = Number(process.env["WEEF_MAX_DEPTH"]);
   const most = Number.isInteger(says) && says >= 1 ? says : DEEPEST;
   const no = (why: string): Refused => new Refused(why, 2, "too_deep");
   if (runDirOf(parent) === undefined) return yield* Effect.fail(no(`the run that starts this one is gone, so nobody can say how deep it would be: ${parent}`));
   const depth = (yield* runOf(parent)).status.about.depth + 1;
   if (depth > most) return yield* Effect.fail(no(`this run would be ${String(depth)} runs deep, started from ${parent}, and ${String(most)} is the most. Do the work in the run there is`));
-  return { depth, parent };
+  return { depth, parent, ...(seat === undefined ? {} : { lender: seat }) };
 });
 
 /** `taken` is the run that has the lane, when that one is not over: then nothing was started. */
@@ -229,18 +232,17 @@ export const started = (source: Source, launch: Launch): Effect.Effect<Started, 
   const { laneKey, owner, values, team } = launch;
   if (laneKey !== undefined && (laneKey.trim() === "" || laneKey.length > 128)) return yield* Effect.fail(new Refused("lane_key must be a non-empty text of at most 128 characters"));
   if (team !== undefined && (team.trim() === "" || team.length > 64)) return yield* Effect.fail(new Refused("team must be a non-empty text of at most 64 characters"));
-  const { depth, parent } = yield* depthNow;
+  const from = yield* startedBy;
   const nowMs = Date.now();
   const id = newRunId(launch.name ?? (isObject(source.graph) && typeof source.graph["name"] === "string" ? source.graph["name"] : "run"), nowMs);
   const dir = join(runsRoot(), id);
   const { run, harness, home, warnings } = yield* startable(source, launch, dir);
   const allowed = yield* Effect.fromResult(allowedIn(run.launch.graph, launch.approve));
-  const lender = process.env[SEAT_ENV];
   const way = owner === undefined ? undefined : yield* wayTo(owner);
   const chat = way?.talk.chatOf?.(way.to);
   const known = isObject(source.graph) ? valuesIn(source.graph, values) : {};
   const about: About = {
-    harness, depth, createdAtMs: nowMs, ...(parent === undefined ? {} : { parent }), ...(home === undefined ? {} : { home }), ...(owner === undefined ? {} : { owner }), ...(chat === undefined ? {} : { chat }), ...(laneKey === undefined ? {} : { laneKey }), ...(launch.name === undefined ? {} : { name: launch.name }), ...(team === undefined ? {} : { team }), ...(lender ? { lender } : {}),
+    harness, ...from, createdAtMs: nowMs, ...(home === undefined ? {} : { home }), ...(owner === undefined ? {} : { owner }), ...(chat === undefined ? {} : { chat }), ...(laneKey === undefined ? {} : { laneKey }), ...(launch.name === undefined ? {} : { name: launch.name }), ...(team === undefined ? {} : { team }),
     ...(source.from === undefined ? {} : { from: source.from }), ...(source.includes.length === 0 ? {} : { includes: source.includes }), ...(Object.keys(known).length === 0 ? {} : { values: known }), ...(typeof values === "string" ? { seed: values } : {}),
   };
   const store = Effect.try({

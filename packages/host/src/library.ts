@@ -6,6 +6,7 @@ import { basename, dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import * as Effect from "effect/Effect";
 import * as Result from "effect/Result";
+import { whoAsks } from "./asker.ts";
 import { withIncludes, type Included, type Inner } from "./include.ts";
 import { isObject, type Json } from "./json.ts";
 import { libraryRoot, makeDir } from "./places.ts";
@@ -217,8 +218,9 @@ const TURN_MS = 30_000;
 
 /** Puts a graph into the library over the one with that name, keeping what nobody says this time and the user as owner,
  *  one save at a time. */
-export const keep = (name: string, entry: Entry, said: Said): Effect.Effect<void, Refused> =>
-  Effect.acquireUseRelease(
+export const keep = (name: string, entry: Entry, said: Said): Effect.Effect<void, Refused> => Effect.flatMap(whoAsks, (asker) =>
+  // An agent works for one run, and the library is everybody's.
+  asker !== undefined ? Effect.fail(new Refused(`an agent of the run in ${asker.run} may not save into the library: let it write the graph to a file`, 2, "lane_shelf_write")) : Effect.acquireUseRelease(
     Effect.try({
       try: () => {
         makeDir(libraryRoot());
@@ -239,13 +241,10 @@ export const keep = (name: string, entry: Entry, said: Said): Effect.Effect<void
       return kept(name, entry, said);
     }),
     (turn) => Effect.sync(() => { turn.close(); }),
-  );
+  ));
 
 const kept = (name: string, { graph, meta: own }: Entry, { description, tags, params, owner, source }: Said): Effect.Effect<void, Refused> =>
   Effect.suspend(() => Effect.fromResult(Result.gen(function* () {
-    // An agent works for one run, and the library is everybody's.
-    const run = process.env["WEEF_RUN"];
-    if (run) return yield* Result.fail(new Refused(`an agent of the run in ${run} may not save into the library: let it write the graph to a file`, 2, "lane_shelf_write"));
     if (isShelf(name)) return yield* Result.fail(new Refused(`invalid library name '${name}': the shelf '${SHELF.slice(0, -1)}' is only read, and nobody saves into it`, 2, "library_name"));
     for (const [what, said, most] of [["description", description, 200], ["owner", owner, 64], ["source", source, 512]] as const) {
       if (said !== undefined && (said.trim() === "" || said.length > most)) {
