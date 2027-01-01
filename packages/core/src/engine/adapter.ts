@@ -125,8 +125,9 @@ export type AttemptCheckpoint = {
   readonly attemptStartedMs: number;
 } & (
   | { readonly waiting: "round" }
-  /** `note` is what the re-drive is to be asked when that is not the launch's own prompt, and `why` what the round before it ended
-   *  with. */
+  /** `note` is what the re-drive is asked when that is not the launch's own prompt: the end of the round before, whose time
+   *  and place are written when the prompt goes out; a text that is no note of ours goes out as it is. `why` is what the
+   *  round before it ended with. */
   | { readonly waiting: "backoff"; readonly retryUntilMs: number; readonly note?: string; readonly why?: string }
   /** Asked and seatless since `sinceMs`: `deadlineMs` stands still until it gets one, and `note` is what it is asked when not the
    * launch's own prompt. */

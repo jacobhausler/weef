@@ -3,7 +3,7 @@ import { isJsonObject, pyRepr, sortedPythonJson } from "../json.ts";
 import { closest } from "../near.ts";
 import { PROPERTY_SCHEMA_MSG } from "../grammar/laws.ts";
 import { truthy } from "../grammar/wire.ts";
-import type { Harvest } from "./state.ts";
+import type { ChildDeath, Harvest } from "./state.ts";
 
 /** The bytes a finished answer occupies in the child's log: the fenced block written exactly as the
  * child writes it — its json separators, sorted keys, trailing newline. */
@@ -102,9 +102,65 @@ export function correctionPrompt(note: string): string {
   return `${note}. Redo the work and return valid json.`;
 }
 
-export function turnLimitPrompt(limit: number, schema: ReplySchema | undefined): string {
-  return `You have reached your limit of ${String(limit)} turns. You have as many again. `
-    + `Do not start over. Finish with what you have and give your answer.${answerShapeNote(schema)}`;
+const NOTE_OPEN = "The last round ended early: ";
+
+/** The phrase a prompt names the end of a round by: its kind and, where it has one, its code. Nothing that a model, a
+ *  provider or a harness wrote of the end: the record keeps that, and it may be a tool's output. One phrase for every
+ *  kind of death. */
+export function endPhrase(death: ChildDeath): string {
+  switch (death.kind) {
+    case "wall": return `timeout after ${String(death.declaredS)}s`;
+    case "exit": return `exit code ${String(death.code)}`;
+    case "turn-limit": return `turn limit after ${String(death.turns)} turns; you have as many again, so finish with what you have and give your answer`;
+    case "model-error": {
+      const { cause } = death;
+      if (cause === undefined) return "model error";
+      if (typeof cause === "number") return `model error, code ${String(cause)}`;
+      return cause === "connection" ? "model error, connection lost"
+        : cause === "quota" ? "model error, quota exhausted"
+        : cause === "login" ? "model error, not logged in" : "model error, login at its limit";
+    }
+    case "interrupted": return "interrupted";
+    case "ceiling": return `ceiling exceeded (${death.ceiling})`;
+    case "rejected": return "answer rejected";
+    case "unparseable": return "answer unparseable";
+    case "no-answer": return "no answer";
+    case "declared": return "declared failure";
+    case "killed": return "killed";
+    case "no-seat": return `no seat within ${String(death.waitedS)}s`;
+    default: {
+      const _exhaustive: never = death;
+      return _exhaustive;
+    }
+  }
+}
+
+/** The end that a prompt names, read back off the note it carried; undefined when the text is no note. */
+export function noteEnd(text: string): string | undefined {
+  if (!text.startsWith(NOTE_OPEN)) return undefined;
+  const at = text.indexOf(". ", NOTE_OPEN.length);
+  return at < 0 ? undefined : text.slice(NOTE_OPEN.length, at);
+}
+
+/** The note of a re-drive: the end of the round before, its time, and where to go on. `seconds` is the whole wall again,
+ *  or with `left` what is left of the wall that stands (0 when under a second); absent names no time. `fresh` is a new
+ *  conversation's work directory and how many files are held there, and is left out when the session goes on. The whole
+ *  task always follows the note, so a session that is really new still has its task. */
+export function redrivePrompt(parts: {
+  readonly end: string;
+  readonly seconds?: number | undefined;
+  readonly left?: boolean | undefined;
+  readonly fresh?: { readonly workDir: string; readonly files: number } | undefined;
+}): string {
+  const { end, seconds, left = false, fresh } = parts;
+  const time = seconds === undefined ? "" : left
+    ? seconds === 0 ? "You have less than a second left. " : `You have ${String(seconds)}s left. `
+    : `You have ${String(seconds)}s again. `;
+  const where = fresh === undefined
+    ? "Do not start over: continue from where you were."
+    : `This is a new session: your working directory is ${fresh.workDir}, and it holds `
+      + `${fresh.files === 0 ? "no files" : `${String(fresh.files)} file${fresh.files === 1 ? "" : "s"}`} from the attempt so far.`;
+  return `${NOTE_OPEN}${end}. ${time}${where}`;
 }
 
 /** The schema miss's note — also, once the one correction is spent, the record's error. */

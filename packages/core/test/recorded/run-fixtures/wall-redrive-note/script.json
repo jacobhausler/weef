@@ -1,0 +1,9 @@
+{
+ "agents": {
+  "a": {
+   "sleep_after": 30,
+   "tool": "sleep 3"
+  }
+ },
+ "node_timeout": 20
+}
