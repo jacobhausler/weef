@@ -140,6 +140,7 @@ type AmendmentReport = {
   readonly changedFields?: readonly { readonly step: NodeId; readonly fields: readonly string[] }[];
   /** The steps that had started and keep running. */
   readonly keepRunning?: readonly NodeId[];
+  /** Also of a retry: the finished steps behind a result that is made anew. An amendment starts them again, a retry does not. */
   readonly invalidated?: readonly { readonly step: NodeId; readonly status: string }[];
   /** The steps whose work the amendment sets against the new graph: added, changed, or behind one. */
   readonly affected?: readonly NodeId[];

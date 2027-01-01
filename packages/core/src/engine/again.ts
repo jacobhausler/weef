@@ -10,6 +10,8 @@ import { settleChild } from "./children.ts";
 import { closedItems, itemStatus } from "./fanout.ts";
 import { defHash, wireStamps } from "./fingerprint.ts";
 import { readView } from "./plan.ts";
+import { unmetPartial } from "./release.ts";
+import { idsOf, refNodeId } from "./resolve.ts";
 import { decodeWave, encodeWave, liveChildOf, putRow, type ChildKey, type LiveChild, type Paid, type RunWave, type WaveState } from "./run-state.ts";
 import { abortedBy, closerText, recordFrom, served, type NodeRecord } from "./state.ts";
 
@@ -45,17 +47,24 @@ type Again = {
   readonly wave: RunWave;
   /** The steps that had left something, or were at work, and start over. */
   readonly again: readonly NodeId[];
+  /** The finished steps behind a result that is made anew. An amendment starts them again; a retry leaves them as they are, of
+   *  the result that was. */
+  readonly invalidated: readonly { readonly step: NodeId; readonly status: string }[];
 };
 
 /** A run that is over with every failed step, and every step skipped behind one, forgotten so its `when` may read true
- *  now; answered fan-out items stand unless `whole`. */
+ *  now; answered fan-out items stand unless `whole`. A consolidate step that lost some of the answers goes on for them only
+ *  when a step failed because of that: a graph that took what there was has provided for the loss. */
 export function retried(stored: RunWave, graph: Graph, whole: boolean): Again {
   const wave = decodeWave(stored, graph);
   const { states } = readView(graph.nodes, wave.records);
-  // A consolidate step is `partial` only when it lost answers.
+  const ids = idsOf(graph.nodes);
   const folds = new Set([...wave.cells.values()].map(({ partner }) => partner));
+  const blocking = new Set(graph.nodes.flatMap((node) => states.get(node.id) === "failed" ? unmetPartial(node, states, new Set()) : []).filter((id) => folds.has(id)));
   // An answer that a dying step left can read `done`: that step has not failed.
-  const again = [...wave.records].flatMap(([id, { status }]) => (status === "partial" && folds.has(id)) || (status === "failed" && states.get(id) !== "done") ? [id] : []);
+  const again = [...wave.records].flatMap(([id, { status }]) => blocking.has(id) || (status === "failed" && states.get(id) !== "done") ? [id] : []);
+  const readers = waitersOn([...blocking], graph.nodes);
+  const invalidated = [...wave.records].flatMap(([step, { status }]) => readers.has(step) && served(status) && !again.includes(step) ? [{ step, status }] : []);
   for (const node of graph.nodes) {
     const { id } = node;
     const fanout = node.type === "agent" ? node.fanout : undefined;
@@ -65,6 +74,8 @@ export function retried(stored: RunWave, graph: Graph, whole: boolean): Again {
     wave.records.delete(id);
     // Only the rows of a fan-out are its items'; another step may have answered with the same name.
     if (whole || fanout === undefined) continue;
+    // A row is kept by its place in the list, and a list that is made anew may have another item there.
+    if (fanout.items_from !== undefined && again.includes(refNodeId(fanout.items_from, ids))) continue;
     const rows = new Map([...closedItems(record)].filter(([, row]) => served(itemStatus(row))));
     if (rows.size > 0) wave.rows.set(id, rows);
   }
@@ -80,7 +91,7 @@ export function retried(stored: RunWave, graph: Graph, whole: boolean): Again {
     if (!whole && !unread(cell) && (served(wave.records.get(fan)?.status) || wave.rows.has(fan))) wave.cells.set(fan, { ...cell, disabled: false });
     else dropCell(wave, cell);
   }
-  return { wave: encodeWave(settled(wave, again)), again };
+  return { wave: encodeWave(settled(wave, again)), again, invalidated };
 }
 
 export type Amended = Again & {
@@ -96,8 +107,6 @@ export type Amended = Again & {
   readonly changedFields: readonly { readonly step: NodeId; readonly fields: readonly string[] }[];
   /** The steps with a child still present whose definition stands; a receipt names only those that had started. */
   readonly keepRunning: readonly NodeId[];
-  /** The finished steps whose result the amendment invalidates and starts again. */
-  readonly invalidated: readonly { readonly step: NodeId; readonly status: string }[];
   /** The steps whose work the amendment sets against the new graph: added, changed, or behind one. */
   readonly affected: readonly NodeId[];
   /** Of a stopped run, which goes on now: the steps that have no result. Whether each gets to run is for the steps before it to say. */

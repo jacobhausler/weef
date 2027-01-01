@@ -50,7 +50,8 @@ export type Command = { readonly id: string; readonly revision?: number } & (
   | { readonly do: "stop" }
   /** Ends one agent or one command, whose step fails, or fails it before it starts. The others go on. */
   | { readonly do: "kill"; readonly step: string }
-  /** Runs what failed again, in a run that is over; every item of a fan-out that answered stands unless `whole` asks. */
+  /** Runs what failed again, in a run that is over, with a consolidate step whose lost answers made a step fail; every item of
+   *  a fan-out and every batch that answered stands unless `whole` asks. */
   | { readonly do: "retry"; readonly whole?: boolean }
   /** Goes on with another graph `amendment` has judged; refused when it would rerun a finished unedited step `accept` does not name. */
   | { readonly do: "amend"; readonly launch: NewLaunch; readonly accept?: readonly string[] });
@@ -177,10 +178,10 @@ function obey(run: Run, command: Command, seen: Seen, nowMs: number): Told {
       }
       if (run.ended?.verdict === "stopped") return no("stopped", "the run was stopped: amend it to go on");
       if (run.ended?.verdict !== "failed") return no("nothing_failed", over);
-      const { wave, again } = retried(run.wave, toGraph(run.launch.graph), command.whole === true);
+      const { wave, again, invalidated } = retried(run.wave, toGraph(run.launch.graph), command.whole === true);
       // A run can fail with no step failed (a dead end, an abort, a crash): nothing to run again, and the receipt says so.
       if (again.length === 0) return no("nothing_failed", over);
-      return { run: goingOn(withWave(run, wave, nowMs), again, nowMs), receipt: { again } };
+      return { run: goingOn(withWave(run, wave, nowMs), again, nowMs), receipt: { again, ...(invalidated.length === 0 ? {} : { invalidated }) } };
     }
     case "amend": {
       const { launch, accept = [] } = command;
