@@ -44,9 +44,9 @@ type Judged = {
   readonly programs: readonly GateProgram[];
 };
 
-/** Every rule but the ones about routes, then the defaults bake. The names in `baked` are still the author's; a re-judge after a
- * patch passes `authored: false`, since a model on a baked node may come from `defaults`. */
-export function judge(raw: unknown, env: ValidateEnv, { authored } = { authored: true }): Judged | Refused {
+/** Every rule but the ones about routes, then the defaults bake, unless the caller has it done. The names in `baked` are still the
+ * author's; a graph that is `authored: false` has its defaults in it, so a model on a node of it may come from there. */
+export function judge(raw: unknown, env: ValidateEnv, { authored = true, baked: done }: { readonly authored?: boolean; readonly baked?: Dict } = {}): Judged | Refused {
   const parsed = parse(raw);
   const warnings: (string | GraphWarning)[] = [];
   if (parsed.envelope !== undefined) {
@@ -67,7 +67,7 @@ export function judge(raw: unknown, env: ValidateEnv, { authored } = { authored:
   errors.push(...ledgerStructuralErrors(graph));
   if (errors.length > 0) return failWith(errors);
 
-  const baked = bakeDefaults(graph);
+  const baked = done ?? bakeDefaults(graph);
   warnings.push(...p95Warnings(baked), ...wallInvariantWarnings(baked), ...lintWarnings(baked, env));
   return { ok: true, document: graph, baked, warnings, programs };
 }

@@ -1,5 +1,6 @@
 // The launch door: what happens between validation and the run directory; what cannot be honored is
 // refused with a named class, never silently accepted.
+import { bakeDefaults } from "./grammar/bake.ts";
 import type { GateProgram } from "./grammar/edges.ts";
 import type { OwnerCaps, ValidateEnv } from "./grammar/env.ts";
 import { graphCeilingRefusal, graphErrorAddress, graphErrorRow, unreadableJsonRefusal } from "./grammar/errors.ts";
@@ -116,13 +117,11 @@ export function parseGraph(name: string, text: string): { readonly graph: unknow
 export function materialize(input: unknown, args: LaunchArgs, env: ValidateEnv): LaunchResult {
   const submitted = judge(input, env);
   if (!submitted.ok) return fail(graphInvalid(submitted.errors));
-  // Two readings of the accepted document: `asRead` in the bytes it arrived in, `concrete` with the
-  // defaults baked. Neither is the typed `Graph`, whose `when` AST would fingerprint wrong.
+  // Each of the two readings of `judged`, `document` in the bytes it arrived in and `baked` with the defaults in it, is a
+  // wire document and not the typed `Graph`, whose `when` AST would fingerprint wrong.
   const asRead: MutableJsonObject = structuredClone(submitted.document);
-  let concrete: MutableJsonObject = structuredClone(submitted.baked);
-  let { programs } = submitted;
-  // Warnings of the graph as it stands after the last change: a node a `where` drops warns of nothing.
-  let judgedWarnings: readonly (string | GraphWarning)[] = submitted.warnings;
+  // The graph as it stands after the last change, with its warnings: a node a `where` drops warns of nothing.
+  let judged = submitted;
 
   // The launch widths join the graph channel BEFORE the law runs, so the shape and cap law applies
   // unchanged. Co-declaring a key with the graph is refused, not silenced.
@@ -140,16 +139,13 @@ export function materialize(input: unknown, args: LaunchArgs, env: ValidateEnv):
     // carries the bytes that law finished.
     const merged = judge(asRead, env);
     if (!merged.ok) return fail(graphInvalid(merged.errors));
-    concrete = structuredClone(merged.baked);
-    programs = merged.programs;
-    judgedWarnings = merged.warnings;
+    judged = merged;
   }
 
-  const named = args.name ?? concrete["name"] ?? "workflow";
+  const named = args.name ?? asRead["name"] ?? "workflow";
   if (!isStr(named) || named.trim() === "") {
     return fail(single("run_name", "run name must be a non-empty string", "name"));
   }
-  concrete["name"] = named;
 
   const told: RunContextTold | undefined =
     args.runContext === undefined
@@ -160,11 +156,11 @@ export function materialize(input: unknown, args: LaunchArgs, env: ValidateEnv):
   let binding: RunContextTold | undefined = told;
   let stamped: Record<string, string> | undefined;
 
-  if (concrete["params"] !== undefined) {
-    const seam = resolveParams(concrete, told, env, args.everyText);
+  if (asRead["params"] !== undefined) {
+    const seam = resolveParams(asRead, told, env, args.everyText);
     if ("refusal" in seam) return fail(seam.refusal);
-    concrete = seam.graph;
-    const patched = judge(concrete, env, { authored: false });
+    // The choice was made in the graph as it is written, so the defaults and presets are those of what was chosen.
+    const patched = judge(seam.graph, env, { baked: seam.baked });
     if (!patched.ok) {
       return {
         ok: false,
@@ -173,11 +169,12 @@ export function materialize(input: unknown, args: LaunchArgs, env: ValidateEnv):
         errors: some(patched.errors.map((row) => ({ ...row, msg: `materialized graph invalid: ${row.msg}` }))),
       };
     }
-    programs = patched.programs;
-    judgedWarnings = patched.warnings;
+    judged = patched;
     binding = { kind: "map", map: seam.binding };
     stamped = seam.binding;
-  } else {
+  }
+  let concrete: MutableJsonObject = { ...structuredClone(judged.baked), name: named };
+  if (stamped === undefined) {
     const contract = obj(concrete["run_context"]) as MutableJsonObject | undefined;
     // Every text that is filled has a value, as the contract's own keys have, and one refusal names all that lack one.
     if (args.everyText !== undefined && !(contract !== undefined && told?.kind === "seed")) {
@@ -220,10 +217,9 @@ export function materialize(input: unknown, args: LaunchArgs, env: ValidateEnv):
     concrete = bound.graph;
     if (args.everyText !== undefined) {
       // The rules hold for what the texts say now.
-      const after = judge(concrete, env, { authored: false });
+      const after = judge(concrete, env, { authored: false, baked: concrete });
       if (!after.ok) return fail(graphInvalid(after.errors));
-      judgedWarnings = after.warnings;
-      programs = after.programs;
+      judged = after;
     }
   }
 
@@ -240,12 +236,12 @@ export function materialize(input: unknown, args: LaunchArgs, env: ValidateEnv):
   }
 
   const strings = submitted.warnings.filter((row): row is string => typeof row === "string");
-  const rows = judgedWarnings.filter((row): row is GraphWarning => typeof row !== "string");
+  const rows = judged.warnings.filter((row): row is GraphWarning => typeof row !== "string");
   return {
     ok: true,
     warnings: [...strings, ...rows, ...cutWidths(concrete, env.caps)],
     graph: concrete,
-    programs,
+    programs: judged.programs,
     bindings: stamped,
     ...(guessedSteps.length === 0 ? {} : { guessedSteps }),
   };
@@ -269,7 +265,8 @@ function cutWidths(graph: JsonObject, caps: OwnerCaps): readonly GraphWarning[] 
  *  `{run.*}` itself; a map is substituted into the text before the rules read it. */
 type RunContextTold = { readonly kind: "seed"; readonly seed: string } | { readonly kind: "map"; readonly map: JsonObject };
 
-type Seam = { readonly graph: MutableJsonObject; readonly binding: Record<string, string> } | { readonly refusal: LaunchRefusal };
+/** `graph` is what was chosen as it is written, and `baked` the same with the defaults and presets of its steps in it. */
+type Seam = { readonly graph: MutableJsonObject; readonly baked: MutableJsonObject; readonly binding: Record<string, string> } | { readonly refusal: LaunchRefusal };
 
 /** The contract resolved into the effective binding and the seam-free graph, with EVERY violation in
  *  one refusal, in order: unknown keys, the declared ones, materialization, totality on the final graph. */
@@ -345,23 +342,35 @@ function resolveParams(graph: MutableJsonObject, told: RunContextTold | undefine
   // harness refuses of them is no answer yet.
   const chose = violations.length === 0;
   const settled = kept.filter((n) => Object.keys(obj(n["by"]) ?? {}).every((slot) => Object.hasOwn(eff, slot)));
+  // A null in a case declines a default too, where one that is written in the step itself leaves it.
+  const declined = new Map<JsonValue | undefined, readonly string[]>();
   for (const n of kept) {
     const by = obj(n["by"]);
+    const changed = new Set<string>();
     if (by !== undefined) {
       for (const slot of Object.keys(by).sort()) {
         const cases = obj(by[slot]);
         const patch = cases === undefined ? undefined : obj(cases[eff[slot] ?? ""]);
         // A shallow patch in sorted key order: two slots patching one key resolve as if the later
         // slot wrote last.
-        if (patch !== undefined) for (const k of Object.keys(patch).sort()) n[k] = patch[k] as JsonValue;
+        if (patch !== undefined) for (const k of Object.keys(patch).sort()) {
+          n[k] = patch[k] as JsonValue;
+          changed.add(k);
+        }
       }
     }
+    declined.set(n["id"], [...changed].filter((k) => n[k] === null));
     delete n["where"];
     delete n["by"];
   }
 
-  const concrete: MutableJsonObject = { ...graph, nodes: kept };
-  delete concrete["params"];
+  const { params: _contract, ...rest } = graph;
+  const concrete: MutableJsonObject = { ...rest, nodes: kept };
+  const baked = (nodes: MutableJsonObject[]): MutableJsonObject => {
+    const done: MutableJsonObject = bakeDefaults({ ...rest, nodes });
+    for (const n of nodesOf(done)) for (const key of declined.get(n["id"]) ?? []) n[key] = null;
+    return done;
+  };
 
   // The totality pass asks the owner of the `{run.KEY}` enumeration, over the MATERIALIZED graph: a
   // reference that lived only in an unchosen `by` case counts for nothing — which is the point.
@@ -374,15 +383,15 @@ function resolveParams(graph: MutableJsonObject, told: RunContextTold | undefine
       }
     } else if (d["kind"] === "pin" && finalRefs.has(slot)) {
       flag(slot, "required pin is unbound — pin slots carry run content and are never defaulted");
-    } else if (d["kind"] === "tune" && filledKeys(concrete, every).has(slot)) {
+    } else if (d["kind"] === "tune" && filledKeys(baked(kept), every).has(slot)) {
       flag(slot, "required tune is unbound, and it has no default");
     }
   }
   if (violations.length > 0) {
-    return { refusal: chose ? beforeAsking({ ...concrete, nodes: settled }, env, violationRefusal(violations), every) : violationRefusal(violations) };
+    return { refusal: chose ? beforeAsking(baked(settled), env, violationRefusal(violations), every) : violationRefusal(violations) };
   }
 
-  return { graph: concrete, binding: eff };
+  return { graph: concrete, baked: baked(kept), binding: eff };
 }
 
 function violationRefusal(violations: readonly { readonly slot: string; readonly msg: string }[]): LaunchRefusal {
