@@ -388,3 +388,29 @@ test("the note stays until a round has had a reply, and names the end that cut t
     assert.ok(third.text.endsWith(`\n\n${first.text}`), third.text);
   }
 });
+
+test("a wall that falls while the agent waits is not what cut its work off", () => {
+  const { run: start, at, keep } = opened({ nodes: [{ id: "a", type: "agent", goal: GOAL, timeout: 10 }] });
+  const first = onlyPrompt(start);
+  const died: Round = { state: "ended", endedAtMs: 1000, turns: [userTurn(first.text), openCall], death: { kind: "model-error", detail: "service unavailable", cause: 503 } };
+  const waiting = next(start, { rounds: { [first.id]: died } }, at(1000));
+  // No driver until the wall is past.
+  keep(15_000);
+  const walled = next(waiting, { rounds: { [first.id]: died } }, at(15_000));
+  const wake = want(walled).wakeAtMs ?? assert.fail("the re-drive has a wait");
+  keep(wake);
+  const second = onlyPrompt(next(walled, { rounds: { [first.id]: died } }, at(wake)));
+  assert.ok(second.text.startsWith("The last round ended early: model error, code 503. You have 10s again. "), second.text);
+});
+
+test("the time that an agent waited for a seat is not taken from what the note says it has", () => {
+  const { run: start, at } = opened({ nodes: [{ id: "a", type: "agent", goal: GOAL, timeout: 60 }] });
+  const first = onlyPrompt(start);
+  const died: Round = { state: "ended", endedAtMs: 1000, turns: [userTurn(first.text), openCall], death: { kind: "model-error", detail: "service unavailable", cause: 503 } };
+  const seen = { rounds: { [first.id]: died } };
+  const waiting = next(start, seen, at(1000));
+  const due = want(waiting).wakeAtMs ?? assert.fail("the re-drive has a wait");
+  const seatless = next(waiting, seen, at(due, []));
+  const second = onlyPrompt(next(seatless, seen, at(due + 30_000, ["a#0"])));
+  assert.ok(second.text.includes("You have 57s left."), second.text);
+});

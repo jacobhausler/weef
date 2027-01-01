@@ -61,7 +61,7 @@ type AttemptCtx = {
   readonly resumes: () => boolean;
   /** What the last prompt said when it was not the launch's own: a note names the end that cut the work off. */
   readonly noted?: string | undefined;
-  /** Whether a quorum drain window of its step stands open: no time is named while it does, since the window ends the round first. */
+  /** Whether a quorum drain window of its step stands open: no time is named while it does, since the window may end the round first. */
   readonly draining: boolean;
 };
 
@@ -186,7 +186,7 @@ function endedPhrase(death: ChildDeath, turns: readonly Turn[], { noted }: Attem
 
 /** The note a re-drive carries, with the time the agent has as the prompt goes out: `seconds` is the wall again, or what
  *  is left of it. A new conversation is told its work directory and how many files are in it; the whole task always
- *  follows the note. No time while a drain window of its step is open, since the window ends the round before its wall. */
+ *  follows the note. No time while a drain window of its step is open, since the window may end the round before its wall. */
 function noteFor(end: string, { launch, files, resumes: goesOn, draining }: AttemptCtx,
   time: { readonly seconds: number; readonly again: boolean }): string {
   const fresh = goesOn() ? undefined : { workDir: launch.workDir, files: files.count(launch.workDir) };
@@ -263,7 +263,8 @@ function boundedRedrive(
     attempts: cp.attempts + 1,
     boundedRetries: spent,
     ...whyOf(death),
-    note: redrivePrompt({ end: endPhrase(death) }),
+    // A wall that falls in a wait cut no work: the note of that wait names the end that did.
+    note: (cp.waiting === "backoff" ? cp.note : undefined) ?? redrivePrompt({ end: endPhrase(death) }),
   });
 }
 
@@ -275,7 +276,7 @@ function walled(cp: AttemptCheckpoint, turns: readonly Turn[], ctx: AttemptCtx):
   if (blown !== undefined) return { ...finished(cp, turns, undefined, blown), cutAtMs: cp.deadlineMs };
   const death: ChildDeath = { kind: "wall", declaredS: launch.wallS };
   const harvested = harvest(turns, launch.workDir, deathSite(launch.schema, cp.attemptStartedMs), ctx.files);
-  const redrive = harvested.answer === undefined ? boundedRedrive(asking(cp), death, turns, ctx) : undefined;
+  const redrive = harvested.answer === undefined ? boundedRedrive(cp, death, turns, ctx) : undefined;
   return redrive ?? { ...finished(cp, turns, harvested, death), cutAtMs: cp.deadlineMs };
 }
 
