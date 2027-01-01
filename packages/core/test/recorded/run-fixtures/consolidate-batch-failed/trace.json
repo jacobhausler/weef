@@ -33,7 +33,7 @@
    "type": "agent"
   },
   "tal": {
-   "error": "no item was taken in: batch 1 failed (unknown)",
+   "error": "no item was taken in: batch 1 failed (unknown): child exited rc=4: batch child died",
    "error_class": "precondition",
    "output": {
     "batches": [

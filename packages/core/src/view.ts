@@ -122,7 +122,7 @@ export function view(run: Run): View {
         const final = finals.find((one) => one.batch === batch);
         return item(batch, final && {
           state: final.status, attempts: final.attempts, model: final.served_model,
-          errorClass: final.error_class ?? undefined, error: undefined,
+          errorClass: final.error_class ?? undefined, error: final.error,
           ...(final.spend === undefined ? {} : { spend: final.spend }),
         });
       });

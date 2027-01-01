@@ -65,7 +65,7 @@ test("the warned graph fails the consolidate step and says its inputs could not 
   };
   const broken = run({ inputs: ["w"] });
   assert.deepEqual([broken.verdict, broken.status, broken.errorClass, broken.error],
-    ["failed", "failed", "precondition", "no item was taken in: its inputs could not be read"]);
+    ["failed", "failed", "precondition", "no item was taken in: inputs: w not resolvable"]);
   assert.deepEqual(
     [broken.output["batches"], broken.output["consolidated"], broken.output["missing"], broken.output["verdict"]],
     [[], 0, [0, 1], "consolidated_partial"],
@@ -88,5 +88,5 @@ test("a consolidate step whose input is still at work when its fan-out begins fa
   });
   const step = ((trace["nodes"] as Record<string, JsonObject>)["sum"] ?? {});
   assert.deepEqual([trace["verdict"], step["status"], step["error_class"], step["error"]],
-    ["failed", "failed", "precondition", "no item was taken in: its inputs could not be read"]);
+    ["failed", "failed", "precondition", "no item was taken in: inputs: ctx.rules not resolvable"]);
 });

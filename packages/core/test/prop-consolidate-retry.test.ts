@@ -262,7 +262,7 @@ test("a consolidate step over random commands spends what it was asked for, leav
       assert.equal(late, undefined, `${where}: ${String(began)} began before ${String(late)}, which the consolidate step waits for`);
       if (world.run.ended !== undefined) check();
       if (startsOver && "on_fail" in ctxCaught) {
-        assert.doesNotMatch(world.records["fold"]?.error ?? "", /inputs could not be read/u, `${where}: the consolidate step waited for its inputs, and failed over a step whose failure is caught`);
+        assert.doesNotMatch(world.records["fold"]?.error ?? "", /inputs: .* not resolvable/u, `${where}: the consolidate step waited for its inputs, and failed over a step whose failure is caught`);
         if (world.records["ctx"]?.status === "skipped") seen.inputCaught += 1;
       }
       const fold = view(world.run).steps.find(({ id }) => id === "fold");

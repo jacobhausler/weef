@@ -35,11 +35,11 @@ test("ten items, default quorum, nothing fails: the cancelled item is missing an
   assert.deepEqual([got.rows["next"]?.["status"], got.verdict, got.closer], ["done", "done", "done"]);
 });
 
-test("a consolidate step whose only batch died is failed, with the batch's class as its reason", () => {
-  const got = play([fan(["a", "b"]), fold()], { "fan#0": says({ i: 0 }), "fan#1": says({ i: 1 }), "fold#1": { exit: 1 } });
+test("a consolidate step whose only batch died is failed, and says what that died of", () => {
+  const got = play([fan(["a", "b"]), fold()], { "fan#0": says({ i: 0 }), "fan#1": says({ i: 1 }), "fold#1": { exit: 1, stderr: "it broke" } });
   const tally = got.rows["fold"] ?? {};
   assert.deepEqual([tally["status"], tally["error_class"], tally["error"]],
-    ["failed", "precondition", "no item was taken in: batch 1 failed (unknown)"]);
+    ["failed", "precondition", "no item was taken in: batch 1 failed (unknown): child exited rc=1: it broke"]);
   assert.deepEqual([(tally["output"] as Row)["consolidated"], (tally["output"] as Row)["missing"]], [0, [0, 1]]);
   assert.deepEqual([got.verdict, got.closer], ["failed", "blocked by failed fold"]);
 });
@@ -66,7 +66,7 @@ test("a consolidate step whose inputs cannot be read fails, says so, and names e
     { "fan#0": says({ i: 0 }), "fan#1": says({ i: 1 }), fold: says({ folded: true }) });
   const tally = got.rows["fold"] ?? {};
   assert.deepEqual([tally["status"], tally["error_class"], tally["error"]],
-    ["failed", "precondition", "no item was taken in: its inputs could not be read"]);
+    ["failed", "precondition", "no item was taken in: inputs: fan not resolvable"]);
   assert.deepEqual([(tally["output"] as Row)["consolidated"], (tally["output"] as Row)["missing"]], [0, [0, 1]]);
 });
 

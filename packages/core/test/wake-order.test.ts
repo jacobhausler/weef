@@ -51,7 +51,7 @@ test("a consolidate node whose inputs cannot be read fails, says so, and names e
   const { run, statuses } = await play([fan("f"), agent("fold", { after: ["f"], consolidate: { from: "f", batch: 2 }, inputs: ["f.items"] })], [done("f#0", "f#1"), {}]);
   assert.deepEqual([statuses(), run.verdict], [{ f: "done", fold: "failed" }, "failed"]);
   const fold = run.checkpoint.records["fold" as never] as unknown as { errorClass?: string; error?: string; output?: JsonObject };
-  assert.deepEqual([fold.errorClass, fold.error, fold.output?.["missing"]], ["precondition", "no item was taken in: its inputs could not be read", [0, 1]]);
+  assert.deepEqual([fold.errorClass, fold.error, fold.output?.["missing"]], ["precondition", "no item was taken in: inputs: f.items not resolvable", [0, 1]]);
 });
 
 test("an aborted run closes every fan it had started", async () => {

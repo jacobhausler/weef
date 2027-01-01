@@ -54,11 +54,11 @@ class World {
   record(step: string): JsonObject { return (want(this.run).records as unknown as Record<string, JsonObject>)[step] ?? {}; }
 
   /** Ends the round that runs under that key: with an answer, or with a death. */
-  end(key: string, how: JsonValue | "dies" = { ok: key }, tokens = 0): this {
+  end(key: string, how: JsonValue | "dies" = { ok: key }, tokens = 0, printed = "it broke"): this {
     const prompt = want(this.run).prompts.find((one) => one.key === key);
     assert.ok(prompt !== undefined, `${key} is not at work, but ${this.atWork.join(" ")}`);
     this.rounds[prompt.id] = how === "dies"
-      ? { state: "ended", turns: spoke("no").map((turn) => ({ ...turn, inputTokens: tokens })), endedAtMs: this.nowMs, death: { kind: "exit", code: 1, capture: "it broke" } }
+      ? { state: "ended", turns: spoke("no").map((turn) => ({ ...turn, inputTokens: tokens })), endedAtMs: this.nowMs, death: { kind: "exit", code: 1, capture: printed } }
       : { state: "ended", turns: spoke(answerFence(how)).map((turn) => ({ ...turn, inputTokens: tokens })), endedAtMs: this.nowMs };
     this.#settle();
     return this;
@@ -414,8 +414,26 @@ test("a killed consolidate step names its killed batches, not unreadable inputs"
   world.tell({ do: "kill", step: "fold" });
   const record = world.record("fold");
   assert.deepEqual([world.state("fold"), record["errorClass"], record["error"]],
-    ["failed", "precondition", "no item was taken in: batch 1 failed (killed), batch 2 failed (killed)"]);
+    ["failed", "precondition", "no item was taken in: batch 1 failed (killed): killed by its owner; batch 2 failed (killed): killed by its owner"]);
   assert.deepEqual([(record["output"] as JsonObject)["consolidated"], (record["output"] as JsonObject)["missing"]], [0, [0, 1]]);
+});
+
+test("a consolidate step says what each of its batches died of, in short, and the view says it in full", () => {
+  const words = ["HTTP 401", "no such model", "the connection was lost", "out of memory"].map((why) => `${why} ${"and so on ".repeat(17)}`.trim());
+  const world = new World({ name: "fold", nodes: [
+    { id: "fan", type: "agent", goal: "do {item}", fanout: { goal: "do {item}", items: words.map((_, at) => at), quorum_mode: "all" } },
+    agent("fold", { after: ["fan"], consolidate: { from: "fan", batch: 1 } }), agent("report", { after: ["fold"], after_partial: true }),
+  ], result: "fold" });
+  words.forEach((_, at) => { world.end(`fan#${String(at)}`, { ok: at }); });
+  const died = (): unknown => world.view.steps.find(({ id }) => id === "fold")?.items?.map((item) => "error" in item && item.error);
+  const all = words.map((why) => `child exited rc=1: ${why}`);
+  words.forEach((why, at) => { world.end(`fold#${String(at + 1)}`, "dies", 0, why); });
+  const error = String(world.record("fold")["error"]);
+  assert.ok(error.startsWith(`no item was taken in: batch 1 failed (unknown): ${all[0] ?? ""}; batch 2 failed (unknown): ${all[1] ?? ""}; batch 3`), error);
+  assert.deepEqual([error.length < 1000, died()], [true, all]);
+  world.tell({ do: "retry" });
+  words.forEach((why, at) => { world.end(`fold#${String(at + 5)}@1`, ...(at === 2 ? ["dies", 0, why] as const : [])); });
+  assert.deepEqual([world.state("fold"), died()], ["partial", [undefined, undefined, all[2], undefined]]);
 });
 
 test("a retry asks the dead batches of a consolidate step again", () => {
@@ -584,7 +602,7 @@ test("a retry of a consolidate step whose inputs could not be read asks its batc
     agent("fold", { after: ["fan", "ctx"], inputs: ["ctx.rules"], consolidate: { from: "fan", batch: 2 } }),
   ], result: "fold" });
   world.end("fan#0", { ok: 0 }).end("fan#1", { ok: 1 }).end("ctx#0", { rules: "count twice" });
-  assert.equal(world.record("fold")["error"], "no item was taken in: its inputs could not be read");
+  assert.equal(world.record("fold")["error"], "no item was taken in: inputs: ctx.rules not resolvable");
   world.tell({ do: "retry" });
   assert.deepEqual(world.atWork, ["fold#1@1"]);
   assert.match(world.sent.at(-1)?.text ?? "", /count twice/u, "the batch was asked without its inputs");
@@ -598,7 +616,7 @@ test("a retry reads the inputs of a consolidate step once the step they come fro
       agent("fold", { after: ["fan", "ctx"], inputs: ["ctx.rules"], consolidate: { from: "fan", batch: 2 }, ...(caught ? { on_fail: "skip" } : {}) }),
     ], result: "fold" });
     world.end("fan#0", { ok: 0 }).end("fan#1", { ok: 1 }).end("ctx#0", "dies");
-    assert.equal(world.record("fold")[caught ? "caughtError" : "error"], "no item was taken in: its inputs could not be read");
+    assert.equal(world.record("fold")[caught ? "caughtError" : "error"], "no item was taken in: inputs: ctx.rules not resolvable");
     assert.deepEqual([...steps(world.tell({ do: "retry" }))].sort(), ["ctx", "fold"]);
     assert.deepEqual(world.atWork, ["ctx#0@1"]);
     world.end("ctx#0@1", { rules: "count twice" });
@@ -639,7 +657,7 @@ test("a consolidate step that starts over and cannot read its inputs fails in th
   const { id = "" } = want(world.run).prompts.find(({ key }) => key === "more#0@1") ?? {};
   const next = tell(world.run, [], { rounds: { ...world.rounds, [id]: { state: "ended", turns: spoke(answerFence({ no: 1 })), endedAtMs: world.nowMs } } }, world.host);
   const fold = view(next).steps.find((step) => step.id === "fold");
-  assert.deepEqual([want(next).prompts.map(({ key }) => key), fold?.state === "failed" && fold.error], [["side#0"], "no item was taken in: its inputs could not be read"]);
+  assert.deepEqual([want(next).prompts.map(({ key }) => key), fold?.state === "failed" && fold.error], [["side#0"], "no item was taken in: inputs: more.rules not resolvable"]);
 });
 
 test("a consolidate step that starts over waits for a step that a caught failure lets run, and for no failure beside it", () => {
@@ -670,7 +688,7 @@ test("a consolidate step that starts over begins once `on_fail` has caught a fai
       agent("fold", { ...needs, consolidate: { from: "fan", batch: 2 } }), agent("plain", needs),
     ], result: "fold" });
     world.end("fan#0").end("fan#1").end("up#0", "dies").end("slow#0", "dies");
-    assert.equal(world.record("fold")["error"], "no item was taken in: its inputs could not be read");
+    assert.equal(world.record("fold")["error"], `no item was taken in: inputs: ${reads}.rules not resolvable`);
     assert.deepEqual([...steps(world.tell({ do: "retry" }))].sort(), ["fold", "slow", "up"]);
     world.end("up#0@1").end("ctx#0@1", "dies");
     assert.deepEqual([world.atWork, waits(world, "fold"), waits(world, "plain")], [["slow#0@1"], [reads], [reads]], `${on_fail}, ${reads}`);
@@ -845,6 +863,18 @@ test("an amendment builds a consolidate step whose inputs could not be read agai
   assert.match(world.sent.at(-1)?.text ?? "", /count twice/u, "the batch was asked without its inputs");
 });
 
+test("a run stored by a weef that did not keep why a consolidate step could not read its inputs still says that it could not", () => {
+  const world = new World({ name: "fold", nodes: [
+    { id: "fan", type: "agent", goal: "do {item}", fanout: { goal: "do {item}", items: ["p"] } }, agent("ctx"),
+    agent("fold", { after: ["fan", "ctx"], inputs: ["ctx.rules"], consolidate: { from: "fan", batch: 1 } }),
+  ], result: "fold" });
+  const stored = JSON.stringify(world.run).replace('"inputs":"inputs: ctx.rules not resolvable"', '"inputs":""');
+  assert.notEqual(stored, JSON.stringify(world.run));
+  world.run = JSON.parse(stored) as Run;
+  world.end("fan#0");
+  assert.equal(world.record("fold")["error"], "no item was taken in: its inputs could not be read");
+});
+
 test("an edit of another step leaves the fan-out of a consolidate step that is over as it was", () => {
   const world = new World({ name: "fold", nodes: [
     { id: "fan", type: "agent", goal: "do {item}", fanout: { goal: "do {item}", items: ["p", "q"] } },
@@ -852,7 +882,7 @@ test("an edit of another step leaves the fan-out of a consolidate step that is o
     agent("fold", { after: ["fan", "ctx"], inputs: ["ctx.rules"], consolidate: { from: "fan", batch: 2 } }),
   ], result: "fold" });
   world.end("fan#0", { ok: 0 }).end("fan#1", { ok: 1 }).end("ctx#0", { rules: "count twice" });
-  assert.equal(world.record("fold")["error"], "no item was taken in: its inputs could not be read");
+  assert.equal(world.record("fold")["error"], "no item was taken in: inputs: ctx.rules not resolvable");
   const fan = () => world.view.steps.find(({ id }) => id === "fan");
   const before = fan();
   world.nowMs += 60_000;

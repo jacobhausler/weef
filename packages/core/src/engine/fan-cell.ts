@@ -1,5 +1,5 @@
 import { AUTO_INPUTS_CAP, capCodePoints, truncationMarkers, type Inputs } from "./inputs.ts";
-import { cancelledItemRow, itemClass, itemMs, itemOutput, itemStatus, type FanoutItem, type FanoutRow } from "./fanout.ts";
+import { cancelledItemRow, deathsSaid, itemClass, itemMs, itemOutput, itemStatus, type FanoutItem, type FanoutRow } from "./fanout.ts";
 import { served, servedOf, wireName, type ErrorClass, type NodeRecord, type NodeStatus, type RecordStamp, type Settled } from "./state.ts";
 import type { AgentNode, JsonObject, JsonValue, Node, NodeId } from "../grammar/types.ts";
 
@@ -9,11 +9,12 @@ type BatchFinal = {
   readonly items: readonly number[];
   readonly status: NodeStatus;
   readonly error_class?: ErrorClass | null;
+  readonly error?: string;
   readonly claimed_consolidated?: number;
   // The route this batch's answer came back on; absent for a row written before it or one that never reached a seat.
   readonly served_model?: string;
   readonly served_provider?: string;
-  /** What it metered, in how many attempts; both absent when that was nothing. No tally shows them. */
+  /** What it metered, in how many attempts; both absent when that was nothing. No tally shows them, or the error. */
   readonly spend?: number;
   readonly attempts?: number;
 };
@@ -68,13 +69,11 @@ export function cellRecord(cell: Cell, stamp: RecordStamp, rows: readonly Fanout
   const lost = missing.filter((index) => served(rows[index]?.status));
   if (lost.length === 0) return { status: "done", output, ...stamp };
   if (taken > 0) return { status: "partial", output, remaining: [...missing], ...stamp };
-  const said = [...finals].sort((a, b) => a.batch - b.batch)
-    .map((row) => `batch ${String(row.batch)} ${row.status}${row.error_class === undefined || row.error_class === null ? "" : ` (${row.error_class})`}`)
-    .join(", ");
-  return {
-    status: "failed", output, ...stamp, errorClass: "precondition",
-    error: `no item was taken in: ${said !== "" ? said : cell.next === 1 ? "its inputs could not be read" : "no batch finished"}`,
-  };
+  const said = deathsSaid([...finals].sort((a, b) => a.batch - b.batch)
+    .map(({ batch, status, error_class: why, error }) => ({ which: `batch ${String(batch)} ${status}${why === undefined || why === null ? "" : ` (${why})`}${error === undefined ? "" : ":"}`, error })));
+  // A cell that an earlier version stored does not say which of its inputs it was.
+  const unasked = cell.next > 1 ? "no batch finished" : cell.inputs === "" ? "its inputs could not be read" : cell.inputs;
+  return { status: "failed", output, ...stamp, errorClass: "precondition", error: `no item was taken in: ${said === "" ? unasked : said}` };
 }
 
 type CellBatch = { readonly batch: number; readonly items: readonly number[] };
@@ -89,6 +88,7 @@ export type Cell = {
   readonly planned: readonly CellBatch[];
   readonly finals: readonly BatchFinal[];
   readonly inflight: number;
+  /** The same for every batch. Of a cell that could not read them it is why, and no batch ever has it. */
   readonly inputs: string;
   readonly disabled: boolean;
 };
@@ -227,8 +227,7 @@ export function cellOpen(wave: CellWave, fan: AgentNode, dispatched: number): vo
     planned: [],
     finals: [],
     inflight: 0,
-    // Frozen here: every batch of one fan sees these same inputs.
-    inputs: inputs.section,
+    inputs: inputs.error ?? inputs.section,
     // A partner whose inputs could not be built has no cell, but its ledger is still written.
     disabled: inputs.error !== undefined,
   });
@@ -268,6 +267,7 @@ export function cellSettled(wave: CellWave, partner: NodeId, batch: number, disp
     items: cell.planned.find((pair) => pair.batch === batch)?.items ?? [],
     status: disposed.status,
     [wireName("errorClass")]: disposed.errorClass ?? null,
+    ...(disposed.error === undefined ? {} : { error: disposed.error }),
     ...servedOf(disposed),
     ...(disposed.spend === undefined ? {} : { spend: disposed.spend, attempts: disposed.attempts ?? 0 }),
     ...(claimed === undefined ? {} : { claimed_consolidated: claimed }),

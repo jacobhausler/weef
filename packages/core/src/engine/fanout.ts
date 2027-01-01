@@ -317,6 +317,11 @@ export function drainCancelledItemRow(item: JsonValue, snapshot: CancelSnapshot)
   };
 }
 
+/** How the children of one step died, in its error: what does not fit there is in the row of each. */
+export function deathsSaid(deaths: readonly { readonly which: string; readonly error: string | undefined }[]): string {
+  return deaths.map(({ which, error }) => error === undefined ? which : `${which} ${error.slice(0, 300)}`).join("; ").slice(0, 900);
+}
+
 // Cancelled rows are out of the failure math and quorum denominator; the record holds no answer list, so `merged`
 // is counted here and never written. A refused wave is `partial` with an answer, else `failed` of the cap's class.
 export function fanoutRecord(
@@ -371,14 +376,12 @@ function fanoutOutcome(plan: FanoutPlan, stamp: RecordStamp, rows: ReadonlyMap<n
     const detail = ordered
       .map((row, index) => ({ index, row }))
       .filter(({ row }) => itemStatus(row) !== "done" && itemClass(row) !== "cancelled")
-      .map(({ index, row }) => `[${String(index)}] ${(row.error ?? "").slice(0, 300)}`);
+      .map(({ index, row }) => ({ which: `[${String(index)}]`, error: row.error }));
     return {
       status: "failed",
       output: { all_results: allResults },
       ...stamp,
-      error: `${String(failed.length)}/${String(plan.total)} items failed: ${detail
-        .join("; ")
-        .slice(0, 900)}`,
+      error: `${String(failed.length)}/${String(plan.total)} items failed: ${deathsSaid(detail)}`,
     };
   }
   return {
