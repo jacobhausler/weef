@@ -260,6 +260,7 @@ An adapter says how its program is started and what its output means. What only 
 | which commands may run, and what they get | `approval.ts`, `exec.ts` |
 | who hears of what, and when | `news.ts`, and `tell.ts` for a session that can be spoken to |
 | how a text gets to an agent | `steer.ts` |
+| whether an agent read it | `notes.ts` |
 | one graph for each of many items | `dispatch.ts` |
 | the saved graphs, and those that ship in `packages/host/library/` | `library.ts` |
 | what a program that draws the runs can look at | `watch.ts` |
@@ -271,6 +272,7 @@ An adapter says how its program is started and what its output means. What only 
 | An agent outlives its driver, and none is started twice | `host.system.ts`: `an-agent-starts-once`, `rounds.test.ts` |
 | Its owner hears each piece of news, once, whether he asks or is told | `host.system.ts`: `news-is-told-once`, `always-finishes`; `talk.test.ts` |
 | A text to a step is read once | `host.system.ts`: `always-finishes`; `talk.test.ts` |
+| No text is called read that no model saw, and none unread that one did | `prop-text-read.test.ts` |
 | What a command left in the background lives on, and a command at work does not | `cli.test.ts`, `exec.test.ts` |
 | The command of an `exec` step and the check of a gate run only when somebody allowed exactly that one | `exec.test.ts`, `cli.test.ts`, `mcp.test.ts` |
 | A check gets the variables that the yes to it names, and a later yes takes none away | `approve-env.test.ts` |

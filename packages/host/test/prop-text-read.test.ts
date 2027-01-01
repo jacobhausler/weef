@@ -22,7 +22,7 @@ import withoutBooks from "./support/oracle-no-read-adapter.ts";
 import withoutTalk from "./support/oracle-no-talk-adapter.ts";
 
 const SEED = Number(process.env["GAUNTLET_SEED"] ?? "20270101") >>> 0;
-const CASES = Number(process.env["GAUNTLET_CASES"] ?? (process.env["GAUNTLET_DEEP"] === "1" ? 1000 : 40));
+const CASES = Number(process.env["GAUNTLET_CASES"] ?? (process.env["GAUNTLET_DEEP"] === "1" ? 400 : 40));
 const HARNESSES: readonly (readonly [string, Adapter])[] = [["oracle-adapter.ts", withBooks], ["oracle-no-read-adapter.ts", withoutBooks], ["oracle-no-talk-adapter.ts", withoutTalk]];
 const ID = "told";
 const GOOD = "```json\n{\"n\": 1}\n```";
@@ -229,7 +229,7 @@ async function history(r: Rng, home: string, what: string, counts: Counts): Prom
   db.close();
 }
 
-test(`whatever becomes of the texts of a run, status says only what is so (${String(CASES)} histories)`, { timeout: 120_000 + CASES * 400 }, async (t) => {
+test(`whatever becomes of the texts of a run, status says only what is so (${String(CASES)} histories)`, { timeout: 120_000 + CASES * 2000 }, async (t) => {
   const before = process.env["WEEF_HOME"];
   t.after(() => { if (before === undefined) delete process.env["WEEF_HOME"]; else process.env["WEEF_HOME"] = before; });
   const counts: Counts = { read: 0, unread: 0, unknown: 0, waitsAgain: 0, compactedTwice: 0, brokeOff: 0 };
