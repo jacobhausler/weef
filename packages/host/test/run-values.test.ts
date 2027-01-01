@@ -242,4 +242,17 @@ test("a key the harness refuses anyway is refused at once, before any value is a
     ],
   });
   await at.ok("run", dropped, "--values", '{"size":"s","who":"w"}', "--dry-run");
+
+  // A graph file's check is never filled: a contract value it lacks is not asked for before that.
+  const argv = at.file("argv-file.json", {
+    name: "argv-file",
+    run_context: { required: ["a"] },
+    nodes: [
+      { id: "e", type: "agent", goal: "use {run.a}" },
+      { id: "g", type: "gate", after: ["e"], wait: { every_s: 1, timeout_s: 10, until_argv: ["/usr/bin/test", "-f", "{run.a}"] } },
+    ],
+  });
+  const unfilled = await at.weef("run", argv, "--dry-run");
+  assert.equal(unfilled.code, 2, JSON.stringify(unfilled.out));
+  assert.equal(unfilled.out.refused.errorType, "unbound_run_ref", JSON.stringify(unfilled.out));
 });

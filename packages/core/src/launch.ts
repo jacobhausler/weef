@@ -77,8 +77,10 @@ type LaunchResult =
 
 const fail = (refusal: LaunchRefusal): LaunchResult => ({ ok: false, ...refusal });
 
-/** A key this harness refuses anyway stands before any value that a refusal would ask for. */
-const beforeAsking = (graph: MutableJsonObject, env: ValidateEnv, refusal: LaunchRefusal): LaunchRefusal => unservedKeys(graph, env) ?? refusal;
+/** A key this harness refuses anyway stands before any value that a refusal would ask for; so does a `{run.KEY}`
+ *  in the argv of a check that this launch never fills. */
+const beforeAsking = (graph: MutableJsonObject, env: ValidateEnv, refusal: LaunchRefusal, every?: LaunchArgs["everyText"]): LaunchRefusal =>
+  unservedKeys(graph, env) ?? unboundArgvRefs(graph, every) ?? refusal;
 
 /** What a launch may say. `name` overrides the graph's own; the two widths are refused when the graph
  *  already declares them; `runContext` is a map of bindings or a seed note. `everyText` fills a `{run.KEY}` also
@@ -154,7 +156,7 @@ export function materialize(input: unknown, args: LaunchArgs, env: ValidateEnv):
   let stamped: Record<string, string> | undefined;
 
   if (concrete["params"] !== undefined) {
-    const seam = resolveParams(concrete, told, env);
+    const seam = resolveParams(concrete, told, env, args.everyText);
     if ("refusal" in seam) return fail(seam.refusal);
     concrete = seam.graph;
     const patched = judge(concrete, env, { authored: false });
@@ -182,12 +184,12 @@ export function materialize(input: unknown, args: LaunchArgs, env: ValidateEnv):
           errorType: "missing_run_context_keys",
           error: `run_context must bind non-empty string values for: ${missing.join(", ")}; refused before any write or spawn`,
           errors: some(missing.map((key) => ({ node: null, field: key, msg: `{run.${key}} has no value` }))),
-        }));
+        }, args.everyText));
       }
     }
     if (contract !== undefined) {
       const filled = fillContract(contract, told);
-      if ("refusal" in filled) return fail(beforeAsking(concrete, env, filled.refusal));
+      if ("refusal" in filled) return fail(beforeAsking(concrete, env, filled.refusal, args.everyText));
       binding = filled.binding === undefined ? undefined : { kind: "map", map: filled.binding };
     }
   }
@@ -260,7 +262,7 @@ type Seam = { readonly graph: MutableJsonObject; readonly binding: Record<string
 
 /** The contract resolved into the effective binding and the seam-free graph, with EVERY violation in
  *  one refusal, in order: unknown keys, the declared ones, materialization, totality on the final graph. */
-function resolveParams(graph: MutableJsonObject, told: RunContextTold | undefined, env: ValidateEnv): Seam {
+function resolveParams(graph: MutableJsonObject, told: RunContextTold | undefined, env: ValidateEnv, every: LaunchArgs["everyText"]): Seam {
   if (told?.kind === "seed") {
     return { refusal: violationRefusal([{ slot: "run_context", msg: "a seed (string) binding cannot satisfy a params contract — pass a map" }]) };
   }
@@ -359,7 +361,7 @@ function resolveParams(graph: MutableJsonObject, told: RunContextTold | undefine
       flag(slot, "required pin is unbound — pin slots carry run content and are never defaulted");
     }
   }
-  if (violations.length > 0) return { refusal: beforeAsking(concrete, env, violationRefusal(violations)) };
+  if (violations.length > 0) return { refusal: beforeAsking(concrete, env, violationRefusal(violations), every) };
 
   return { graph: concrete, binding: eff };
 }
@@ -496,12 +498,14 @@ function firstRef(node: MutableJsonObject, role: "render" | "argv"): readonly [s
 }
 
 /** A `{run.KEY}` that is still in an argv element, in a graph file or out of a value, would reach the machine as
- *  a literal token — refused naming the node and field. */
-function unboundArgvRefs(graph: MutableJsonObject): LaunchRefusal | null {
+ *  a literal token — refused naming the node and field. `every` is the launch's: a check of a step it fills is
+ *  left for after the fill. */
+function unboundArgvRefs(graph: MutableJsonObject, every?: LaunchArgs["everyText"]): LaunchRefusal | null {
   const why = "run_context fills a check's argv only in a saved graph, and leaves a value that holds a reference as it is; "
     + "write the value into the argv element literally (or hand it to the probe through a file); "
     + "refused before any write or spawn";
   for (const node of nodesOf(graph)) {
+    if (fillsAll(node, every)) continue;
     const hit = firstRef(node, "argv");
     if (hit === null) continue;
     const id = String(node["id"]);
