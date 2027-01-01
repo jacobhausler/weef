@@ -2,7 +2,7 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import type { Used } from "@weefco/weef";
+import type { Session, Used } from "@weefco/weef";
 import { rootOf } from "./homes.ts";
 
 export type Bill = {
@@ -63,35 +63,55 @@ export function billsOf(home: string, sessions: readonly string[]): ReadonlyMap<
 
 type Row = Readonly<Record<string, unknown>>;
 
-/** One row of a store, or nothing: also when there is no store, or it is busy or has another shape. */
-function rowOf(home: string, sql: string, ...values: readonly string[]): Row | undefined {
+/** Rows of a store, and none when there is no store, or it is busy or has another shape. */
+function rowsOf(home: string, sql: string, ...values: readonly string[]): readonly Row[] {
   let db: DatabaseSync | undefined;
   try {
     db = opened(join(home, "state.db"));
-    return db?.prepare(sql).get(...values);
+    return db?.prepare(sql).all(...values) ?? [];
   } catch {
-    return undefined;
+    return [];
   } finally {
     db?.close();
   }
 }
 
-/** The session that the chat of this one has now, which is another one after `/new`. The gateway keeps for each chat where its messages go,
- *  and one that serves several profiles keeps that in its own home. It is this session itself when nothing there says otherwise. */
-export function chatNow(session: string, home: string): string {
-  const old = rowOf(home, "SELECT session_key AS key, source FROM sessions WHERE id = ? AND session_key <> ''", session);
-  if (old === undefined) return session;
-  const routeIn = (place: string): Row | undefined => rowOf(place, `SELECT json_extract(entry_json, '$.session_id') AS id, updated_at AS at
-    FROM gateway_routing WHERE session_key = ? ORDER BY updated_at DESC LIMIT 1`, String(old["key"]));
-  const [own, shared] = [routeIn(home), routeIn(rootOf(home))];
-  const now = String((Number(shared?.["at"] ?? 0) > Number(own?.["at"] ?? 0) ? shared : own)?.["id"]);
-  // A client of the API may give its own session the key of a chat, so the source has to be the same.
-  return rowOf(home, "SELECT 1 FROM sessions WHERE id = ? AND source = ?", now, String(old["source"])) === undefined ? session : now;
+/** The session that a chat has now. The gateway keeps for each chat where its messages go, and one that serves several profiles keeps that in
+ *  its own home. */
+function sessionOf(chat: string, home: string): Row | undefined {
+  const routes = [home, rootOf(home)].flatMap((place) => rowsOf(place, `SELECT json_extract(entry_json, '$.session_id') AS id, updated_at AS at
+    FROM gateway_routing WHERE session_key = ?`, chat)).sort((one, other) => Number(other["at"]) - Number(one["at"]));
+  // One that is not in this home is the chat of the same person with the bot of another profile. And one that was handed over to another
+  // chat is of that one, although the gateway keeps the way to it from here.
+  return routes.flatMap(({ id }) => rowsOf(home, "SELECT id, source FROM sessions WHERE id = ? AND session_key = ?", String(id), chat))[0];
+}
+
+/** The key of the chat that a session is of. Nothing for one that its chat has left, with `/new` for example: an app can go on with that, and
+ *  nothing of it may reach the chat. And nothing for one that two chats are in, since a handover for example: nobody can tell which of them
+ *  starts the run. */
+export function keyOf(session: string, home: string): string | undefined {
+  const [key, ...others] = new Set([home, rootOf(home)].flatMap((place) => rowsOf(place, "SELECT session_key AS key FROM gateway_routing WHERE json_extract(entry_json, '$.session_id') = ?", session))
+    .map((row) => String(row["key"])));
+  return key !== undefined && others.length === 0 && sessionOf(key, home)?.["id"] === session ? key : undefined;
+}
+
+/** Why a chat ends its session: `/new`, `/resume` and the like, or a rule that Hermes has for chats. Whoever closes one in an app gives
+ *  another reason, and a session that is used again has none. */
+const BY_THE_CHAT = "'session_reset', 'session_switch', 'idle', 'daily', 'suspended', 'resume_pending_expired'";
+
+/** The session that hears of a run that this one started. It is the one that its chat has now, if the run was started in the chat, no other
+ *  chat has or had one of the two, and nobody has used the first since the chat ended it. Else it is the session itself. */
+export function chatNow({ id, chat }: Session, home: string): string {
+  const [old] = chat === undefined ? [] : rowsOf(home, `SELECT source FROM sessions
+    WHERE id = ? AND session_key = ? AND ended_at IS NOT NULL AND end_reason IN (${BY_THE_CHAT})`, id, chat);
+  const now = old === undefined ? undefined : sessionOf(String(chat), home);
+  // A client of the API may give its own session the key of a chat.
+  return now !== undefined && now["source"] === old?.["source"] && keyOf(String(now["id"]), home) === chat ? String(now["id"]) : id;
 }
 
 /** Whether a session of this home has worked on the prompt with this id. */
 export const hasHeard = (prompt: string, home: string): boolean =>
-  rowOf(home, "SELECT 1 FROM session_admissions WHERE request_id = ? AND outcome = 'completed'", prompt) !== undefined;
+  rowsOf(home, "SELECT 1 FROM session_admissions WHERE request_id = ? AND outcome = 'completed' LIMIT 1", prompt).length > 0;
 
 /** What a session has used so far. Nothing when the store does not say, which another build of Hermes may not. */
 export function usedBy(session: string, home: string): Used | undefined {

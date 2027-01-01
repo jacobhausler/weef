@@ -21,6 +21,8 @@ export type About = {
   readonly home?: string;
   /** The session that started it and hears of it (`sessionNamed`). */
   readonly owner?: string;
+  /** The chat that this session was of then (`Talk.chatOf`). */
+  readonly chat?: string;
   /** While the run is not over, no second one with the same key starts. */
   readonly laneKey?: string;
   /** The name that its launch gave it over the one of its graph, for a later graph of the run. */

@@ -6,7 +6,7 @@ import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { prompt } from "../src/gateway.ts";
-import { chatNow } from "../src/sessions.ts";
+import { chatNow, keyOf } from "../src/sessions.ts";
 import { agent, driverOf, home, stepsOf, tool, verdict } from "./home.ts";
 import { standinGateway, type Heard, type StandinGateway } from "./standin/gateway.ts";
 import { CLI, life, waits } from "./support.ts";
@@ -67,14 +67,17 @@ test("the session that started a run is told of every failure and of the end, ea
   assert.match(end?.text ?? "", new RegExp(`^To run what failed again: workflow \\{"action":"redrive","run_id":"${run}"\\}$`, "mu"));
 });
 
-/** What Hermes keeps of its sessions: of each the chat and the source, and of each chat the session that its messages go to. */
-function store(home: string, sessions: Readonly<Record<string, readonly [key: string | null, source: string]>>, routes: Readonly<Record<string, string>>, at = 1): void {
+/** What Hermes keeps of a session: the chat it is of, its source, and why it ended if it did. */
+type Kept = readonly [key: string | null, source: string, ended?: string];
+
+/** Writes that down, and of each chat the session that its messages go to. */
+function store(home: string, sessions: Readonly<Record<string, Kept>>, routes: Readonly<Record<string, string>>, at = 1): void {
   mkdirSync(home, { recursive: true });
   const db = new DatabaseSync(join(home, "state.db"));
-  db.exec(`CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, session_key TEXT, source TEXT);
+  db.exec(`CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, session_key TEXT, source TEXT, ended_at REAL, end_reason TEXT);
     CREATE TABLE IF NOT EXISTS gateway_routing (scope TEXT, session_key TEXT, entry_json TEXT, updated_at REAL, PRIMARY KEY (scope, session_key));
     CREATE TABLE IF NOT EXISTS session_admissions (target_session_id TEXT, request_id TEXT, outcome TEXT)`);
-  for (const [id, [key, source]] of Object.entries(sessions)) db.prepare("INSERT OR REPLACE INTO sessions VALUES (?, ?, ?)").run(id, key, source);
+  for (const [id, [key, source, ended]] of Object.entries(sessions)) db.prepare("INSERT OR REPLACE INTO sessions VALUES (?, ?, ?, ?, ?)").run(id, key, source, ended === undefined ? null : 1, ended ?? null);
   for (const [key, id] of Object.entries(routes)) db.prepare("INSERT OR REPLACE INTO gateway_routing VALUES ('/sessions', ?, ?, ?)").run(key, JSON.stringify({ session_key: key, session_id: id }), at);
   db.close();
 }
@@ -87,48 +90,91 @@ test("a chat hears of its run in the session that it has now, each thing once", 
   const run = await at.start();
   await heard(at.gateway, 1);
   // `/new`, and once more.
-  store(at.dir, {}, { me: "chat-3" });
+  store(at.dir, { [CHAT]: ["me", "irc", "session_reset"], "chat-2": ["me", "irc", "session_reset"] }, { me: "chat-3" });
   tool({ action: "release", run_id: run, gate_id: "g", answer: "yes" }, "chat-3", at.env);
   await heard(at.gateway, 2);
   await until("the driver leaves", isGone(run));
   assert.deepEqual(at.gateway.heard.map(({ session, text }) => [session, /Go on with g\?/u.test(text), /The run is over: done/u.test(text)]), [[CHAT, true, false], ["chat-3", false, true]]);
 });
 
-test("a prompt that the chat has worked on before `/new` is not sent again, and one that was cut off is", async (t) => {
+/** Runs that no other session may hear of: where the messages of the chats went when the run began, what became of the sessions, and where the
+ *  messages went then. */
+const PRIVATE: Readonly<Record<string, readonly [began: Readonly<Record<string, string>>, then: Readonly<Record<string, Kept>>, now: Readonly<Record<string, string>>]>> = {
+  "was started in a chat whose session is in use in an app now": [{ me: CHAT }, { [CHAT]: ["me", "irc"] }, { me: "chat-2" }],
+  "was started in a chat whose session an app has used and closed": [{ me: CHAT }, { [CHAT]: ["me", "irc", "ws_orphan_reap"] }, { me: "chat-2" }],
+  "was started in an app, in a session that the chat had left and has taken back and left again": [{ me: "chat-2" }, { [CHAT]: ["me", "irc", "session_reset"] }, { me: "chat-2" }],
+  "was started in a session that was handed over to another chat, which has left it": [{ me: CHAT }, { [CHAT]: ["group", "irc", "session_reset"], "chat-2": ["group", "irc"] }, { group: "chat-2" }],
+  "was started in a chat that has handed its next session over to another one": [{ me: CHAT }, { [CHAT]: ["me", "irc", "session_reset"], "chat-2": ["group", "irc"] }, { me: "chat-2", group: "chat-2" }],
+  "was started in a chat that shares its next session with another one": [{ me: CHAT }, { [CHAT]: ["me", "irc", "session_reset"] }, { me: "chat-2", group: "chat-2" }],
+  "was started in a session that two chats were in, of which one has left it": [{ me: CHAT, group: CHAT }, { [CHAT]: ["me", "irc", "session_reset"] }, { me: "chat-2" }],
+};
+for (const [what, [began, then, now]] of Object.entries(PRIVATE)) {
+  test(`no other session hears of a run that ${what}`, async (t) => {
+    const at = chatting(t, [gate(), agent("last", { after: ["g"] })], { last: quick });
+    at.gateway.chat("chat-2", false);
+    store(at.dir, { [CHAT]: ["me", "irc"], "chat-2": ["me", "irc"] }, began);
+    await at.gateway.up();
+    const run = await at.start();
+    await heard(at.gateway, 1);
+    store(at.dir, then, now);
+    tool({ action: "release", run_id: run, gate_id: "g", answer: "yes" }, "somebody", at.env);
+    await heard(at.gateway, 2);
+    await until("the driver leaves", isGone(run));
+    assert.deepEqual(at.gateway.heard.map(({ session }) => session), [CHAT, CHAT]);
+  });
+}
+
+test("a prompt that the chat has worked on is not sent again after `/new` or `/resume`, and one that was cut off is", async (t) => {
   const at = chatting(t, [], {});
   at.gateway.chat("chat-2", false);
-  store(at.dir, { [CHAT]: ["me", "irc"], "chat-2": ["me", "irc"] }, { me: "chat-2" });
+  store(at.dir, { [CHAT]: ["me", "irc", "session_reset"], "chat-2": ["me", "irc"] }, { me: "chat-2" });
   const db = new DatabaseSync(join(at.dir, "state.db"));
-  db.exec(`INSERT INTO session_admissions VALUES ('${CHAT}', 'worked-on', 'completed'), ('${CHAT}', 'cut-off', 'interrupted'), ('${CHAT}', 'waiting', NULL)`);
+  db.exec(`INSERT INTO session_admissions VALUES ('${CHAT}', 'worked-on', 'completed'), ('${CHAT}', 'cut-off', 'interrupted'), ('${CHAT}', 'waiting', NULL), ('chat-2', 'there', 'completed')`);
   db.close();
   here(t, at.env);
   await at.gateway.up();
-  for (const id of ["worked-on", "cut-off", "waiting", "new"]) assert.equal(await prompt({ id: CHAT, home: at.dir }, () => ({ text: id, id }), false), "taken");
-  assert.deepEqual(at.gateway.heard.map(({ session, id }) => [session, id]), [["chat-2", "cut-off"], ["chat-2", "waiting"], ["chat-2", "new"]]);
+  const tell = (id: string): Promise<unknown> => prompt({ id: CHAT, home: at.dir, chat: "me" }, () => ({ text: id, id }), false);
+  for (const id of ["worked-on", "cut-off", "waiting", "new"]) assert.equal(await tell(id), "taken");
+  // `/resume` takes the chat back to the session that started the run.
+  store(at.dir, { [CHAT]: ["me", "irc"], "chat-2": ["me", "irc", "session_switch"] }, { me: CHAT });
+  for (const id of ["there", "later"]) assert.equal(await tell(id), "taken");
+  // `/new` while it connects.
+  const told = tell("meanwhile");
+  store(at.dir, { [CHAT]: ["me", "irc", "session_reset"], "chat-2": ["me", "irc"] }, { me: "chat-2" });
+  assert.equal(await told, "taken");
+  assert.deepEqual(at.gateway.heard.map(({ session, id }) => [session, id]), [["chat-2", "cut-off"], ["chat-2", "waiting"], ["chat-2", "new"], [CHAT, "later"], ["chat-2", "meanwhile"]]);
 });
 
 test("the session of a chat is the one that the gateway sends its messages to, and never one of another chat or client", () => {
   const { dir } = home([], {});
-  assert.equal(chatNow("a", dir), "a", "Hermes has no store");
+  assert.deepEqual([keyOf("a", dir), chatNow({ id: "a", chat: "me" }, dir)], [undefined, "a"], "Hermes has no store");
+  const reset = "session_reset";
   store(dir, {
-    a: ["me", "irc"], b: ["me", "irc"], other: ["you", "irc"], api: ["them", "api_server"], theirs: ["them", "irc"],
-    child: ["me", "subagent"], keyless: [null, "irc"], bare: ["", "irc"], lost: ["it", "irc"], terminal: ["own", "cli"],
-  }, { me: "b", you: "other", them: "api", it: "gone", "": "other" });
-  const now = { a: "b", b: "b", other: "other", theirs: "theirs", child: "child", keyless: "keyless", bare: "bare", lost: "lost", terminal: "terminal", unknown: "unknown" };
-  assert.deepEqual(Object.fromEntries(Object.keys(now).map((id) => [id, chatNow(id, dir)])), now);
+    a: ["me", "irc", reset], resumed: ["me", "irc", "session_switch"], paused: ["me", "irc", "idle"], b: ["me", "irc"], other: ["you", "irc"],
+    used: ["me", "irc"], left: ["me", "irc", "ws_orphan_reap"], closed: ["me", "irc", "cli_close"], cleared: ["me", "irc", "new_session"],
+    api: ["them", "api_server"], theirs: ["them", "irc", reset], child: ["me", "subagent", reset], keyless: [null, "irc", reset], passed: ["group", "irc"], parted: ["part", "irc", reset], shared: ["one", "irc"], behind: ["stale", "irc", reset], moved: ["group", "irc"], lost: ["it", "irc", reset], terminal: ["own", "cli", reset],
+  }, { me: "b", you: "other", them: "api", it: "gone", part: "passed", group: "passed", one: "shared", two: "shared", stale: "moved" });
+  const keys: Readonly<Record<string, string>> = { theirs: "them", other: "you", keyless: "", lost: "it", terminal: "own", passed: "group", parted: "part", shared: "one", behind: "stale", moved: "group" };
+  const follows = { a: "b", resumed: "b", paused: "b" };
+  const stays = ["b", "other", "used", "left", "closed", "cleared", "theirs", "child", "keyless", "lost", "terminal", "passed", "parted", "shared", "behind", "moved", "unknown"];
+  const now = { ...follows, ...Object.fromEntries(stays.map((id) => [id, id])) };
+  assert.deepEqual(Object.fromEntries(Object.keys(now).map((id) => [id, chatNow({ id, chat: keys[id] ?? "me" }, dir)])), now);
+  assert.deepEqual([chatNow({ id: "a" }, dir), chatNow({ id: "a", chat: "you" }, dir)], ["a", "a"], "the run was not started in this chat");
+  assert.deepEqual(Object.keys(now).filter((id) => keyOf(id, dir) !== undefined), ["b", "other"], "the other ones are of no chat, or nobody can tell of which");
   // One gateway for several profiles has the routes of all in its own home, and the profile may have old ones of its own.
   const profile = join(dir, "profiles/p");
-  store(profile, { a: ["me-p", "irc"], b: ["me-p", "irc"], c: ["me-p", "irc"] }, {});
-  store(dir, {}, { "me-p": "b" }, 2);
-  assert.equal(chatNow("a", profile), "b");
-  store(profile, {}, { "me-p": "c" }, 1);
-  assert.equal(chatNow("a", profile), "b", "the later route counts");
-  store(profile, {}, { "me-p": "c" }, 3);
-  assert.equal(chatNow("a", profile), "c");
+  const of = { id: "pa", chat: "me-p" };
+  store(profile, { pa: ["me-p", "irc", reset], pb: ["me-p", "irc"], pc: ["me-p", "irc"] }, {});
+  store(dir, {}, { "me-p": "pb" }, 2);
+  assert.deepEqual([chatNow(of, profile), keyOf("pb", profile)], ["pb", "me-p"]);
+  store(profile, {}, { "me-p": "pc" }, 1);
+  assert.deepEqual([chatNow(of, profile), keyOf("pc", profile)], ["pb", undefined], "the later route counts");
+  store(dir, {}, { "me-p": "elsewhere" }, 4);
+  assert.deepEqual([chatNow(of, profile), keyOf("pc", profile)], ["pc", "me-p"], "one gateway for each profile, and the bot of the other one heard from the person later");
   const db = new DatabaseSync(join(dir, "state.db"));
   db.exec("ALTER TABLE gateway_routing RENAME COLUMN entry_json TO another");
   db.close();
-  assert.equal(chatNow("a", dir), "a", "a Hermes that keeps them in another way");
+  assert.deepEqual([keyOf("b", dir), chatNow({ id: "a", chat: "me" }, dir)], [undefined, "a"], "a Hermes that keeps them in another way");
 });
 
 test("a question comes with the very command that answers it, and its text cannot pass for ours", async (t) => {
