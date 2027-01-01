@@ -11,7 +11,7 @@ export type Fate = "read" | "unread" | "unknown";
 /** `items` are those of a fan-out that did not read it; `fate` is theirs when there are any. */
 export type TextLine = { readonly text: string; readonly fate: Fate; readonly items?: readonly number[] };
 /** The texts of a step that some agent is not known to have read, in words: `fate` says which of the two it is, and `items` those of a fan-out that did not read it. */
-export const unreadIn = (lines: readonly TextLine[] = []) => lines.flatMap(({ text, fate, items = [] }) => fate === "read" && items.length === 0 ? [] : [{ text: cut(text), fate, ...(items.length === 0 ? {} : { items }) }]);
+export const unreadIn = (lines: readonly TextLine[] = []) => lines.flatMap(({ text, fate, items = [] }) => fate === "read" ? [] : [{ text: cut(text), fate, ...(items.length === 0 ? {} : { items }) }]);
 /** The first `most` characters of `text`, by Unicode code point, and `…` when it goes on. */
 export const cut = (text: string, most = 200): string => {
   const all = Array.from(text);

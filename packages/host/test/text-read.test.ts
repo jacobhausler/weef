@@ -341,6 +341,16 @@ test("a text that a refused round carried is unread, though a later round of its
   assert.match(notice, /Text nobody read in a: "still there"/u);
 });
 
+test("a text is read when its round ended with an error of the model and no turn, and a later round of its session answered", async () => {
+  const at = oracled({ "a#0": [{ waitsFor: "a", error: "503: overloaded" }, { refused: "503: overloaded" }, {}] }, "support/oracle-no-talk-adapter.ts");
+  const run = await at.start([agent("a", { retry: { transient: 2, bounded: 0 } })]);
+  await at.running(run, "a");
+  assert.equal((await at.steer(run, "a", "check the plan")).delivered, false);
+  at.go("a");
+  await at.over(run);
+  assert.equal((await at.show(run)).steps.a.unread, undefined);
+});
+
 test("a text in a prompt that got no reply is unread without a way to read the books, though another item answered", async () => {
   const at = oracled({ "f#0": { error: "503: overloaded" }, "f#1": { waitsFor: "y" } }, "support/oracle-no-talk-adapter.ts");
   const run = await at.start([{ id: "g", type: "gate", question: "Go?", options: ["yes"] }, agent("f", { after: ["g"], goal: "do {item}", fanout: { items: ["x", "y"] } })], {}, { item_concurrency: 1 });
@@ -388,6 +398,16 @@ test("a fan-out says not known of the item that had the text live, without a way
   assert.deepEqual(brief.steps.f.unread, [{ text: "do not delete the backups", fate: "unknown", items: [0] }]);
   const notice = await until(() => at.lines().map((row) => String(row["text"] ?? "")).join("\n"), (text) => text.includes("Text not known to be read"));
   assert.match(notice, /Text not known to be read by item 0 in f: "do not delete the backups"/u);
+});
+
+test("a text of a fan-out is not known to be read when that holds for one item, also when nobody read it at another", async () => {
+  const at = oracled({ "f#0": { waitsFor: "x" }, "f#1": { refused: "no" } }, "support/oracle-no-read-adapter.ts");
+  const run = await at.start([agent("f", { goal: "do {item}", fanout: { items: ["x", "y"] } })], { ORACLE_SESSION: "me" }, { item_concurrency: 1 });
+  await until(async () => (await at.show(run)).steps.f?.state as string, (state) => state === "running");
+  assert.equal((await at.steer(run, "f", "do not delete the backups")).delivered, true);
+  at.go("x");
+  await at.over(run);
+  assert.deepEqual((await at.show(run)).steps.f.unread, [{ text: "do not delete the backups", fate: "unknown", items: [0, 1] }]);
 });
 
 function rngOf(seed: number): () => number {

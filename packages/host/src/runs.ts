@@ -124,7 +124,7 @@ type StepLine = {
   readonly errorClass?: string;
   readonly error?: string;
   readonly items?: { readonly done: number; readonly total: number };
-  /** Texts that an agent of the step is not known to have read: their first 200 characters, and of a fan-out which items. */
+  /** Texts that an agent of the step is not known to have read: their first 200 characters, whether that is known, and of a fan-out which items. */
   readonly unread?: ReturnType<typeof unreadIn>;
 };
 

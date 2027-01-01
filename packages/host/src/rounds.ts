@@ -113,7 +113,7 @@ export function workingIn(root: string, adapter: Adapter, key: string): Session 
   return id === undefined ? undefined : { id, ...(profile === undefined ? {} : { profile }) };
 }
 
-/** A round that was sent, with its prompt, the session it ran in, whether the harness answered it at all and whether the model replied in it. */
+/** A round that was sent, with its prompt, the session it ran in, whether the harness is known to have taken it and whether the model replied in it. */
 export type SeenRound = { readonly id: string; readonly key: string; readonly text: string; readonly session: string | undefined; readonly profile: string | undefined; readonly spoke: boolean; readonly replied: boolean };
 /** The rounds in `root` whose key `is` wants, oldest first, as the adapter reads them: what the others printed may be long, and is not read. A tool call is a reply also when the turn failed later. */
 export function roundsSeen(root: string, adapter: Adapter, is: (key: string) => boolean): readonly SeenRound[] {
@@ -122,7 +122,9 @@ export function roundsSeen(root: string, adapter: Adapter, is: (key: string) => 
   return sentIn(root).filter(({ key }) => is(key)).map(({ key, text, launch, id }) => {
     const one = heard(id);
     return { id, key, text, session: one.session, profile: launch.profile,
-      spoke: one.turns.some((turn) => turn.role === "assistant"),
+      // Not every harness has a turn for an error of its model. One with books is asked there what it took.
+      spoke: one.turns.some((turn) => turn.role === "assistant") ||
+        (adapter.talk?.read === undefined && typeof one.end === "object" && one.end.kind === "model-error"),
       replied: one.turns.some((turn) => turn.role === "assistant" && (turn.answered || turn.parts.some((part) => part.kind === "toolCall"))) };
   });
 }

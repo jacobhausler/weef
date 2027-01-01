@@ -108,7 +108,7 @@ export function wordsOf(run: Run, id: string, dir: string, notices: readonly Not
   const steps = new Map(seen.steps.map((step) => [step.id, step]));
   const unread = (step: StepView, where = ""): readonly string[] => fatesOf(step).flatMap((line) => {
     const missed = line.items ?? [];
-    if (line.fate === "read" && missed.length === 0) return [];
+    if (line.fate === "read") return [];
     const who = missed.length === 0 ? "" : ` by ${missed.length === 1 ? "item" : "items"} ${missed.join(", ")}`;
     const phrase = line.fate === "unknown" ? "Text not known to be read" : missed.length === 0 ? "Text nobody read" : "Text not read";
     return [`${phrase}${who}${where}: ${quoted(line.text, 200)}`];
