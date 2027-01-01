@@ -38,7 +38,7 @@ An agent sees its `goal`, its `context`, its inputs, its work folder and the sha
 - **`inputs`** gives it only what you pick of a node, in place of that: `["look.files"]`. A node in `after` that no path names still gives its whole answer. It may reach further back than `after`.
 - **`order_only`** hides the answer of a node it waits for. The node stands in both: `"after": ["build", "look"], "order_only": ["build"]`. You seldom need it.
 - **`schema`** is what the answer must look like. weef asks for it, checks it, and lets the agent correct itself once. So leave the format out of the goal. Without a schema, plain text comes back as `{"result": "<text>"}`.
-- **`{run.KEY}`** in a goal, context, question, `profile`, fan-out goal or the `store`, `id` or `actor` of `bead_close` is filled in at the start of the run, from `run_context`. A launch from the library also fills an `options` entry, an `echo` output and an `until_argv` element. Everywhere else, as in an `effects` path or a schema, it is neither filled in nor refused.
+- **`{run.KEY}`** in a goal, context, question, `profile`, fan-out goal or the `store`, `id` or `actor` of `bead_close` is filled in at the start of the run, from `run_context`. A saved graph also fills an `options` entry, a `default_option`, an `echo` output and an `until_argv` element, in its own steps and in the saved steps of a graph file that includes it; in a graph file's own steps these stay as they are written, with a warning that names them, and an `until_argv` is refused. Everywhere else, as in a `when`, an `effects` path or a schema, it is neither filled in nor refused.
 
 ## One node, many agents
 

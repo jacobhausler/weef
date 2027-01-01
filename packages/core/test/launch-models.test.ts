@@ -29,16 +29,17 @@ function launched(graph: JsonObject, runContext?: JsonObject): unknown {
 const OWN: JsonObject[] = [{}, { model: "big" }, { model: "quick" }, { model: "big", provider: "acme" }];
 const DEFAULTS: JsonObject[] = [{}, { model: "other" }, { model: "other", provider: "acme" }];
 const PATCHES: JsonObject[] = ["big", "other", "quick", "chained", "banned", "unheard", "zeta/small-2"]
-  .flatMap((model) => [{ model }, { model, provider: "zeta" }]);
+  .flatMap((model): JsonObject[] => [{ model }, { model, provider: "zeta" }]).concat([{ model: null }, { model: null, provider: null }, { provider: null }, { max_turns: null, timeout: null }]);
 
-/** One step launched twice: `patch` applied by `params`, and written into it by hand. */
+/** One step launched twice: `patch` applied by `params`, and written into it by hand, where a null leaves what `defaults` say too. */
 function bothWays(own: JsonObject, patch: JsonObject, from: JsonObject): void {
   const step = { id: "s", type: "agent", goal: "own" };
+  const defaults = { ...from, reasoning: "high" };
   const patched = {
-    name: "g", defaults: { ...from, reasoning: "high" }, params: { mode: { kind: "tune", domain: ["p", "q"], default: "p" } },
+    name: "g", defaults, params: { mode: { kind: "tune", domain: ["p", "q"], default: "p" } },
     nodes: [{ ...step, ...own, by: { mode: { q: patch } } }],
   };
-  const written = { name: "g", defaults: from, nodes: [present({ ...step, ...own, reasoning: "high", ...patch })] };
+  const written = { name: "g", defaults, nodes: [{ ...step, ...own, ...patch }] };
   assert.deepEqual(launched(patched, { mode: "q" }), launched(written), JSON.stringify({ own, patch, from }));
 }
 
@@ -50,6 +51,43 @@ test("a step patched by params launches as the same step written by hand", () =>
 
 test("a tier beside a model from `defaults` is no conflict, with params or without", () => {
   for (const from of DEFAULTS) bothWays({ tier: "quick" }, { goal: "patched" }, from);
+});
+
+test("a null in a case leaves what the defaults or the shape say, and takes away what the step says itself", () => {
+  const defaults = { model: "big", provider: "acme", max_turns: 50 };
+  const params = { mode: { kind: "tune", domain: ["p"], default: "p" } };
+  const stored = (own: JsonObject, patch: JsonObject, more: JsonObject = { defaults }): JsonObject =>
+    (launched({ name: "g", ...more, params, nodes: [{ id: "s", type: "agent", goal: "own", ...own, by: { mode: { p: patch } } }] }) as { readonly node: JsonObject }).node;
+  const { model, provider, max_turns: turns } = stored({}, { model: null, max_turns: null });
+  assert.deepEqual({ model, provider, turns }, { model: "large-1", provider: "acme", turns: 50 });
+  assert.equal(stored({ max_turns: 9 }, { max_turns: null })["max_turns"], 50);
+  assert.equal(stored({ max_turns: 9 }, { max_turns: null }, {})["max_turns"], 65);
+  assert.equal(stored({ shape: "recon" }, { max_turns: null }, {})["max_turns"], 100);
+});
+
+test("a tier that a case puts beside the step's own model is a conflict, as it is written by hand", () => {
+  assert.match(JSON.stringify(launched({ name: "g", nodes: [{ id: "s", type: "agent", goal: "own", model: "big", tier: "quick" }] })), /tier 'quick' rides beside model 'big'/u);
+  bothWays({ model: "big" }, { tier: "quick" }, {});
+  bothWays({ tier: "quick" }, { model: "big" }, {});
+  bothWays({ tier: "quick" }, { model: "big", tier: null }, {});
+});
+
+test("a step whose shape, mode or context a case brings has the limits, the context and the warnings of that step written by hand", () => {
+  const params = { mode: { kind: "tune", domain: ["p", "q"], default: "p" } };
+  const step = { id: "s", type: "agent", goal: "own" };
+  const said = (graph: JsonObject, runContext?: JsonObject): unknown => {
+    const opened = open(graph, { env: { ...env, serves: { mode: true } }, runDir: "/r", model: { provider: "seat", modelId: "m" }, args: runContext ? { runContext } : {} },
+      { nowMs: 0, draw: () => 0, files: { read: () => undefined } as never });
+    assert.ok("run" in opened, "refused" in opened ? opened.refused.error : "");
+    return { nodes: opened.run.launch.graph["nodes"], warnings: opened.warnings, launch: want(opened.run).prompts[0]?.launch };
+  };
+  for (const defaults of [{}, { max_turns: 20 }, { timeout: 100, context: "all" }]) for (const own of [{}, { shape: "publish" }, { max_turns: 2, context: "mine" }]) {
+    for (const patch of [{ shape: "recon" }, { shape: "review", timeout: 50 }, { mode: "single_call", shape: null }, { context: "case" }, { max_turns: 90 }]) {
+      const byHand: JsonObject = { ...step, ...own, ...patch };
+      assert.deepEqual(said({ name: "g", defaults, params, nodes: [{ ...step, ...own, by: { mode: { q: patch } } }] }, { mode: "q" }),
+        said({ name: "g", defaults, nodes: [byHand] }), JSON.stringify({ defaults, own, patch }));
+    }
+  }
 });
 
 test("a step that declines its time limit with a null has the default shape's 1500 s", () => {

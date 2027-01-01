@@ -122,7 +122,7 @@ class Owner {
     const at = /^fan#(\d+)/u.exec(id)?.[1];
     const gen = at === undefined || dies ? undefined : (this.gens[Number(at)] ?? 0) + 1;
     if (at !== undefined && gen !== undefined) this.gens[Number(at)] = gen;
-    sent.round = { state: "ended", endedAtMs: this.nowMs, turns: spoke(dies ? "no" : answerFence({ to: sent.text, ...(gen === undefined ? {} : { gen }) })), ...(dies ? { death: { kind: "exit", code: 1, capture: "broke" } } : {}) };
+    sent.round = { state: "ended", endedAtMs: this.nowMs, turns: spoke(dies ? "no" : answerFence({ to: sent.text, ...(gen === undefined ? {} : { gen }) })).map((turn) => ({ ...turn, inputTokens: 5 })), ...(dies ? { death: { kind: "exit", code: 1, capture: "broke" } } : {}) };
   }
 
   exit(id: string, code: 0 | 1): void {

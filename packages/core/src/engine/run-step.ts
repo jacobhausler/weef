@@ -1,7 +1,7 @@
 import type { Graph, Node, NodeId } from "../grammar/types.ts";
 import type { ChildLaunch } from "./adapter.ts";
 import { receipted, type Proof } from "./declared-effects.ts";
-import { batchEnded, cancelledItems, closeWindows as closeFanWindows, itemEnded, replenishableFans, startStep, type FanWaveCtx } from "./fan-wave.ts";
+import { batchEnded, cancelledItems, closeWindows as closeFanWindows, itemEnded, openCell, replenishableFans, startStep, type FanWaveCtx } from "./fan-wave.ts";
 import { execInputOf } from "./exec-step.ts";
 import { gateInputOf } from "./gate-step.ts";
 import { wireStamps, withDefStamp, type WireNodes } from "./fingerprint.ts";
@@ -110,8 +110,8 @@ export function planWave(wake: RunWake, ctx: RunStepCtx, running: ReadonlySet<No
   };
   const actions = plan(wave.graph, wave.records, liveNodeIds(wave), planCtx);
   for (const action of actions) planAction(wake, ctx, action);
-  // A fan closes as its action is carried out, after the planner read the records: ask again for what it releases.
-  if (actions.some((action) => action.kind === "spawnAgent" && wave.records.has(action.node.id))) planWave(wake, ctx, running);
+  // A fan closes and a cell opens as its action is carried out, after the planner read the records: ask again for what it releases.
+  if (actions.some((action) => action.kind === "openCell" || (action.kind === "spawnAgent" && wave.records.has(action.node.id)))) planWave(wake, ctx, running);
 }
 
 /** The document this wake stores. Called once, when all is decided: what the wake ends leaves the live table here. */
@@ -157,6 +157,9 @@ function planAction(wake: RunWake, ctx: RunStepCtx, action: Action): void {
       if (record !== undefined) commitRecord(wake, ctx, action.node, record);
       return;
     }
+    case "openCell":
+      openCell(wake.wave, fanCtx(wake, ctx), action.fan);
+      return;
     case "spawnGate":
       start(wake, spawnKeyOf(action.node.id, 0), { kind: "gate", input: gateInputOf(action.node, ctx.paths.runDir) });
       return;

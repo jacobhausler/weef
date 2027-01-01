@@ -1,6 +1,6 @@
 import { AUTO_INPUTS_CAP, capCodePoints, truncationMarkers, type Inputs } from "./inputs.ts";
-import { cancelledItemRow, itemClass, itemMs, itemOutput, itemStatus, type FanoutItem } from "./fanout.ts";
-import { served, servedOf, wireName, type ErrorClass, type NodeStatus, type Settled } from "./state.ts";
+import { cancelledItemRow, deathsSaid, itemClass, itemMs, itemOutput, itemStatus, type FanoutItem, type FanoutRow } from "./fanout.ts";
+import { served, servedOf, wireName, type ErrorClass, type NodeRecord, type NodeStatus, type RecordStamp, type Settled } from "./state.ts";
 import type { AgentNode, JsonObject, JsonValue, Node, NodeId } from "../grammar/types.ts";
 
 // A succeeded row carries `error_class: null`, not an absent key: the published trace sees the null.
@@ -9,11 +9,12 @@ type BatchFinal = {
   readonly items: readonly number[];
   readonly status: NodeStatus;
   readonly error_class?: ErrorClass | null;
+  readonly error?: string;
   readonly claimed_consolidated?: number;
   // The route this batch's answer came back on; absent for a row written before it or one that never reached a seat.
   readonly served_model?: string;
   readonly served_provider?: string;
-  /** What it metered, in how many attempts; both absent when that was nothing. No tally shows them. */
+  /** What it metered, in how many attempts; both absent when that was nothing. No tally shows them, or the error. */
   readonly spend?: number;
   readonly attempts?: number;
 };
@@ -25,7 +26,10 @@ function claimedConsolidated(output: JsonValue | undefined): number | undefined 
   return typeof claim === "number" && Number.isInteger(claim) && claim >= 0 ? claim : undefined;
 }
 
-export function cellTally(cell: Cell): JsonObject {
+/** The record a consolidate step commits when its cell drained: every item no batch took in is named in `missing`.
+ *  An item with no answer of its own does not change the status. An answer that existed and was lost makes the step
+ *  `failed` when no batch took any in, or `partial` when some batches took theirs in. */
+export function cellRecord(cell: Cell, stamp: RecordStamp, rows: readonly FanoutRow[]): NodeRecord {
   const { dispatched, finals, inflight, pending: pendingBatch } = cell;
   const covered = new Set<number>();
   const batches: JsonValue[] = [];
@@ -50,9 +54,10 @@ export function cellTally(cell: Cell): JsonObject {
   for (let index = 0; index < dispatched; index += 1) {
     if (!covered.has(index)) missing.push(index);
   }
-  return {
+  const taken = dispatched - missing.length;
+  const output: JsonObject = {
     dispatched,
-    consolidated: dispatched - missing.length,
+    consolidated: taken,
     missing,
     open_inflight: inflight,
     pending_batch: [...pendingBatch],
@@ -61,6 +66,14 @@ export function cellTally(cell: Cell): JsonObject {
       ? "consolidated"
       : "consolidated_partial",
   };
+  const lost = missing.filter((index) => served(rows[index]?.status));
+  if (lost.length === 0) return { status: "done", output, ...stamp };
+  if (taken > 0) return { status: "partial", output, remaining: [...missing], ...stamp };
+  const said = deathsSaid([...finals].sort((a, b) => a.batch - b.batch)
+    .map(({ batch, status, error_class: why, error }) => ({ which: `batch ${String(batch)} ${status}${why === undefined || why === null ? "" : ` (${why})`}${error === undefined ? "" : ":"}`, error })));
+  // A cell that an earlier version stored does not say which of its inputs it was.
+  const unasked = cell.next > 1 ? "no batch finished" : cell.inputs === "" ? "its inputs could not be read" : cell.inputs;
+  return { status: "failed", output, ...stamp, errorClass: "precondition", error: `no item was taken in: ${said === "" ? unasked : said}` };
 }
 
 type CellBatch = { readonly batch: number; readonly items: readonly number[] };
@@ -75,6 +88,7 @@ export type Cell = {
   readonly planned: readonly CellBatch[];
   readonly finals: readonly BatchFinal[];
   readonly inflight: number;
+  /** The same for every batch. Of a cell that could not read them it is why, and no batch ever has it. */
   readonly inputs: string;
   readonly disabled: boolean;
 };
@@ -97,8 +111,7 @@ function cellOnItem(cell: Cell, index: number, status: NodeStatus): {
   readonly cell: Cell;
   readonly flush: CellBatch | undefined;
 } {
-  // A cell that cannot dispatch holds nothing back: the tally names every item no batch answered for.
-  if (cell.disabled || !served(status)) return { cell, flush: undefined };
+  if (!served(status)) return { cell, flush: undefined };
   if (cell.pending.includes(index)
     || cell.planned.some((pair) => pair.items.includes(index))
     || cell.finals.some((final) => final.items.includes(index))) return { cell, flush: undefined };
@@ -176,6 +189,8 @@ function cellBatchPrompt(
 // Reads, not maps: both writes belong to the checkpoint, which is the wave's tables to write.
 export type CellWave = {
   readonly cells: Map<NodeId, Cell>;
+  readonly records: ReadonlyMap<NodeId, NodeRecord>;
+  /** The rows of a fan-out, also of one that is over. */
   readonly rowsOf: (fan: NodeId) => ReadonlyMap<number, FanoutItem>;
   readonly itemsOf: (fan: NodeId) => readonly JsonValue[];
   readonly nodeById: ReadonlyMap<NodeId, Node>;
@@ -197,7 +212,8 @@ export function cellOpen(wave: CellWave, fan: AgentNode, dispatched: number): vo
   const partner = [...wave.nodeById.values()].find(
     (node) => node.type === "agent" && node.consolidate !== undefined && node.consolidate.from === fan.id,
   ) as AgentNode | undefined;
-  if (partner === undefined) return;
+  // One that was killed before it began has its record, and reads its inputs if it ever starts over.
+  if (partner === undefined || wave.records.has(partner.id)) return;
   const inputs = wave.partnerInputs(partner);
   const declaredBatch = partner.consolidate?.batch;
   wave.cells.set(fan.id, {
@@ -211,34 +227,33 @@ export function cellOpen(wave: CellWave, fan: AgentNode, dispatched: number): vo
     planned: [],
     finals: [],
     inflight: 0,
-    // Frozen here: every batch of one fan sees these same inputs.
-    inputs: inputs.section,
+    inputs: inputs.error ?? inputs.section,
     // A partner whose inputs could not be built has no cell, but its ledger is still written.
     disabled: inputs.error !== undefined,
   });
 }
 
-export function cellFold(wave: CellWave): readonly CellBatchChild[] {
+/** Puts every answer that no batch has had into one. Of a fan-out that is over, or that `closes` now, what is left makes the
+ *  last batch. */
+export function cellFold(wave: CellWave, closes?: NodeId): readonly CellBatchChild[] {
   const owed: CellBatchChild[] = [];
   for (const [fanId, started] of [...wave.cells]) {
+    // A cell that cannot dispatch holds nothing back: the tally names every item no batch answered for.
+    if (started.disabled || wave.records.has(started.partner)) continue;
     let cell = started;
     for (const [index, row] of [...wave.rowsOf(fanId)].sort((a, b) => a[0] - b[0])) {
       const folded = cellOnItem(cell, index, itemStatus(row));
       cell = folded.cell;
       if (folded.flush !== undefined) owed.push(batchChild(wave, cell, folded.flush));
     }
+    if (cell.pending.length > 0 && (fanId === closes || served(wave.records.get(fanId)?.status))) {
+      const last = takeBatch(cell);
+      cell = last.cell;
+      owed.push(batchChild(wave, cell, last.flush));
+    }
     if (cell !== started) wave.cells.set(fanId, cell);
   }
   return owed;
-}
-
-// The open batch closes with its tail NAMED at the wave boundary, never dropped.
-export function cellFlush(wave: CellWave, fan: NodeId): readonly CellBatchChild[] {
-  const started = wave.cells.get(fan);
-  if (started === undefined || started.pending.length === 0) return [];
-  const flushed = takeBatch(started);
-  wave.cells.set(fan, flushed.cell);
-  return [batchChild(wave, flushed.cell, flushed.flush)];
 }
 
 // A dead batch fails its row; a verdict for a batch no ledger planned is not about this cell.
@@ -252,6 +267,7 @@ export function cellSettled(wave: CellWave, partner: NodeId, batch: number, disp
     items: cell.planned.find((pair) => pair.batch === batch)?.items ?? [],
     status: disposed.status,
     [wireName("errorClass")]: disposed.errorClass ?? null,
+    ...(disposed.error === undefined ? {} : { error: disposed.error }),
     ...servedOf(disposed),
     ...(disposed.spend === undefined ? {} : { spend: disposed.spend, attempts: disposed.attempts ?? 0 }),
     ...(claimed === undefined ? {} : { claimed_consolidated: claimed }),

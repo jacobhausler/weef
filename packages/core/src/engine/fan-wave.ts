@@ -1,6 +1,6 @@
-import { cellFlush, cellFold, cellOpen, cellSettled, type CellBatchChild, type CellWave } from "./fan-cell.ts";
+import { cellFold, cellOpen, cellSettled, type CellWave } from "./fan-cell.ts";
 import {
-  childItemRow, drainCancelledItemRow, drainSeconds, fanoutRecord, refusedItemRow, servedRows,
+  childItemRow, closedItems, drainCancelledItemRow, drainSeconds, fanoutRecord, refusedItemRow, servedRows,
   type CancelSnapshot, type FanoutItem, type FanoutPlan,
 } from "./fanout.ts";
 import type { Inputs } from "./inputs.ts";
@@ -39,7 +39,11 @@ function itemsOf(wave: WaveState, fan: NodeId): readonly JsonValue[] {
 function cellWave(wave: WaveState, ctx: FanWaveCtx): CellWave {
   return {
     cells: wave.cells,
-    rowsOf: (fan) => rowsOf(wave, fan),
+    records: wave.records,
+    rowsOf: (fan) => {
+      const over = wave.records.get(fan);
+      return over === undefined ? rowsOf(wave, fan) : closedItems(over);
+    },
     itemsOf: (fan) => itemsOf(wave, fan),
     nodeById: new Map<NodeId, Node>(wave.graph.nodes.map((node) => [node.id, node])),
     partnerInputs: ctx.partnerInputs,
@@ -48,8 +52,15 @@ function cellWave(wave: WaveState, ctx: FanWaveCtx): CellWave {
   };
 }
 
-function startBatches(ctx: FanWaveCtx, batches: readonly CellBatchChild[]): void {
-  for (const { node, batch, goal, inputs } of batches) ctx.start(node, batch, goal, inputs);
+function startBatches(wave: WaveState, ctx: FanWaveCtx, closes?: NodeId): void {
+  for (const { node, batch, goal, inputs } of cellFold(cellWave(wave, ctx), closes)) ctx.start(node, batch, goal, inputs);
+}
+
+/** Begins a consolidate step whose fan-out is over. */
+export function openCell(wave: WaveState, ctx: FanWaveCtx, fan: AgentNode): void {
+  const cells = cellWave(wave, ctx);
+  cellOpen(cells, fan, cells.rowsOf(fan.id).size);
+  startBatches(wave, ctx);
 }
 
 /** An item ended; it owns its row when it ended before its window's deadline. `ms` is how long it ran, or null when unsaid. */
@@ -87,7 +98,7 @@ export function closeWindows(wave: WaveState, ctx: FanWaveCtx): void {
     if (seconds !== undefined) wave.drain.set(node.id, { deadlineMs: ctx.nowMs + secondsToMs(seconds) });
     else liveItems(wave, node.id).forEach(ctx.withdraw);
   }
-  startBatches(ctx, cellFold(cellWave(wave, ctx)));
+  startBatches(wave, ctx);
 }
 
 function quorumMet(plan: FanoutPlan, rows: ReadonlyMap<number, FanoutItem>): boolean {
@@ -150,7 +161,7 @@ export function startStep(wave: WaveState, ctx: FanWaveCtx, action: Extract<Acti
   }
   if (liveItems(wave, id).length > 0 || nextItems(wave, ctx, id, plan).length > 0) return undefined;
 
-  startBatches(ctx, cellFlush(cellWave(wave, ctx), id));
+  startBatches(wave, ctx, id);
   const record = fanoutRecord(plan, ctx.stamp(id), rowsOf(wave, id));
   wave.rows.delete(id);
   wave.plans.delete(id);

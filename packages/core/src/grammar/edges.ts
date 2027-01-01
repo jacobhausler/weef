@@ -1,12 +1,13 @@
 import { isJsonObject, pyList, pyRepr } from "../json.ts";
-import { argvResidency, type JudgedProgram } from "./argv.ts";
+import { argvResidency, type ArgvFinding, type JudgedProgram } from "./argv.ts";
 import type { ValidateEnv } from "./env.ts";
 import type { GraphError } from "./errors.ts";
 import { afterIds, type LaneWalls } from "./graph-walk.ts";
 import { readRef, ambiguousRefMsg } from "./refs.ts";
+import { operativeEntries } from "./runrefs.ts";
 import { JOIN_WAITS, ON_SKIP, WAIT_KEYS, WAIT_TIMEOUT_DEFAULT_S, type NodeId } from "./types.ts";
 import { parseWhen, whenRefs } from "./when.ts";
-import { blank, declaredNonNull, hasKey, isArr, isNum, isStr, jsonList, nodeId, obj, stringWhenPresent, truthy, wrongKey } from "./wire.ts";
+import { blank, declaredNonNull, hasKey, isArr, isNum, isStr, jsonList, nodeId, obj, stringWhenPresent, truthy, wrongKey, type Dict } from "./wire.ts";
 
 // `declaredNonNull()` needs a non-null value (`when: null` is no predicate); `hasKey()` is the key
 // alone (`after_partial: null` is a defect).
@@ -25,6 +26,8 @@ export type NodeCtx = {
   readonly nodes: ReadonlyMap<string, Raw>;
   readonly walls: LaneWalls;
   readonly env: ValidateEnv;
+  /** Whether a launch has still to write a value into this place of the step: what its text says is not known yet. */
+  readonly waits: (step: string, field: string, text: string) => boolean;
   /** Told of each file a gate's check names by a bare name, as the check is judged. */
   readonly judged: (program: GateProgram) => void;
 };
@@ -84,6 +87,16 @@ export function gateWhenRefIssue(token: string, headId: string, head: Raw, seg: 
   return null;
 }
 
+const notResident = ({ index, entrypoint, status, detail }: ArgvFinding): string =>
+  `argv[${index}] ${show(entrypoint)} is not resident (${status}: ${detail}); use a stable install root`;
+
+/** The programs and scripts in the check of a gate that no value of their `{run.KEY}`s could make start. */
+export function checkErrors(node: Raw, env: ValidateEnv): GraphError[] {
+  const argv = obj(node["wait"])?.["until_argv"];
+  return !isArr(argv) || argv.length === 0 || !argv.every(isStr) ? []
+    : argvResidency(argv, env, true).beyond.map((finding) => row(String(node["id"]), "wait.until_argv", `gate node wait: ${notResident(finding)}`));
+}
+
 type WaitRow = { readonly field: string | null; readonly msg: string };
 
 /** One row per `wait` defect; `field: null` names the block itself. */
@@ -124,9 +137,7 @@ function waitSpecErrors(id: string, w: unknown, { env, judged }: NodeCtx): WaitR
     bad("until_argv", "until_argv must be a non-empty list of strings (fixed argv, no shell)");
   else if (isArr(argv) && argv.length > 0) {
     const { findings, programs } = argvResidency(argv as readonly string[], env, true);
-    for (const f of findings)
-      bad("until_argv", `argv[${f.index}] ${show(f.entrypoint)} is not resident (${f.status}: ${f.detail}); ` +
-        "use a stable install root");
+    for (const finding of findings) bad("until_argv", notResident(finding));
     for (const program of programs) judged({ gate: nodeId(id), ...program });
   }
   return out;
@@ -169,7 +180,7 @@ export function gateErrors(id: string, node: Raw, ctx: NodeCtx): GraphError[] {
     const opt = declaredNonNull(node, "default_option");
     if (opt !== undefined) {
       if (!isStr(opt) || blank(opt)) out.push(row(id, "default_option", "default_option must be a non-empty string"));
-      else if (!isArr(opts) || !opts.includes(opt))
+      else if (!isArr(opts) || (!opts.includes(opt) && !operativeEntries(node as Dict).some(({ role, field, text }) => role === "literal" && ctx.waits(id, field, text))))
         out.push(row(id, "default_option", `default_option ${show(opt)} must be one of the gate's options`));
       if (wait !== undefined)
         out.push(row(id, "default_option", "default_option applies to human gates, not machine wait-gates"));

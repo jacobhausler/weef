@@ -4,17 +4,19 @@ import { nonEmpty } from "../grammar/parse.ts";
 import { evalWhen } from "../grammar/when.ts";
 import { isJsonObject } from "../json.ts";
 import { denial, refusalRecord, type BudgetDenial, type Metered } from "./budget.ts";
-import { cellDrained, cellTally, type Cell } from "./fan-cell.ts";
-import { fanoutAgentItems, fanoutEmptyAborts, fanoutPlan, type AgentItem, type FanoutItem, type FanoutPlan, type FanoutResolution } from "./fanout.ts";
+import { cellDrained, cellRecord, type Cell } from "./fan-cell.ts";
+import { closedRows, fanoutAgentItems, fanoutEmptyAborts, fanoutPlan, type AgentItem, type FanoutItem, type FanoutPlan, type FanoutResolution } from "./fanout.ts";
 import { defStamp, stampOf, wireStamps, type WireNodes } from "./fingerprint.ts";
 import { buildInputs, inputsBlock, INPUTS_CAP, type Inputs } from "./inputs.ts";
 import { receipted, unreceiptedNodes, type Proof } from "./declared-effects.ts";
 import { proofHolds, publisherRefusal } from "./publish.ts";
 import {
   blockingDeclaredStatus,
+  isCaught,
   pruneStates,
   releaseLaw,
   releasedPartials,
+  stillToCome,
   unmetPartial,
   unmetRequires,
   waitsOn,
@@ -44,6 +46,8 @@ export type Action =
   | { readonly kind: "spawnAgent"; readonly node: AgentNode; readonly fanout?: FanoutPlan; readonly items: NonEmpty<AgentItem>; readonly inputs: string;
       /** A fan that has begun and may start no more of its items, and why. */
       readonly refused?: BudgetDenial }
+  /** The consolidate step behind this fan-out begins, and the fan-out is over. */
+  | { readonly kind: "openCell"; readonly fan: AgentNode }
   | { readonly kind: "spawnGate"; readonly node: GateNode }
   /** Offered at every wake until it runs: how many commands may run at a time is the caller's to keep. */
   | { readonly kind: "spawnExec"; readonly node: ExecNode }
@@ -329,7 +333,7 @@ export function plan(
       if (node.type !== "join" || states.get(node.id) !== "pending") continue;
       // A parent that `on_fail` will catch has not failed for good: the join reads it as skipped, once it is. An aborted
       // run catches nothing.
-      if (aborted === undefined && node.wait !== "any" && (node.after ?? []).some((dep) => states.get(dep) === "failed" && isCaught(byId.get(dep)))) continue;
+      if (aborted === undefined && node.wait !== "any" && (node.after ?? []).some((dep) => states.get(dep) === "failed" && isCaught(byId.get(dep), nodes))) continue;
       const decided = joinRecord(node, outputs, fans, states, efpOf(node.id), ids);
       if (decided === undefined) continue;
       commit(node, decided);
@@ -346,16 +350,16 @@ export function plan(
       // Under a cap it is settled when it has had a batch, and has not started otherwise.
       if (capped() && (cell?.planned.length ?? 0) === 0) continue;
       const sourceState = states.get(source);
-      if (sourceState === "failed") {
-        commit(node, preconditionRecord(node, [`fan-out ${source} failed`], "consolidate source failed: "));
+      // One that was skipped leaves nothing to fold either; the step is skipped too when all before it are.
+      if (sourceState === "failed" || (sourceState === "skipped" && stillToCome(node, nodes, states).length === 0)) {
+        commit(node, sourceState === "failed" ? preconditionRecord(node, [`fan-out ${source} failed`], "consolidate source failed: ")
+          : preconditionRecord(node, [`its fan-out ${source} was skipped`], "nothing to fold: "));
         return true;
       }
       if (!served(sourceState)) continue;
-      if (live.has(node.id) || cell === undefined || !cellDrained(cell)) continue;
-      const record: NodeRecord = {
-        status: "done", output: cellTally(cell), ...stampOf(efpOf(node.id)),
-      };
-      commit(node, record);
+      const sourceRecord = visible.get(source);
+      if (live.has(node.id) || cell === undefined || !cellDrained(cell) || sourceRecord === undefined) continue;
+      commit(node, cellRecord(cell, stampOf(efpOf(node.id)), closedRows(sourceRecord)));
       return true;
     }
     return false;
@@ -399,14 +403,14 @@ export function plan(
     if (capped()) return spawns.filter((spawn) => spawn.kind === "spawnAgent" && begun(spawn.node.id));
     for (const node of commands) spawns.push({ kind: "spawnExec", node });
     gates.forEach(start);
+    // A consolidate step begins with its fan-out. One that begins anew once that has ended waits for the steps before it, as
+    // those may run again too.
+    for (const node of aborted === undefined ? nodes : []) {
+      if (node.type !== "agent" || node.consolidate === undefined || states.get(node.id) !== "pending") continue;
+      const fan = byId.get(node.consolidate.from);
+      if (fan?.type === "agent" && served(states.get(fan.id)) && ctx.cells?.has(fan.id) !== true && stillToCome(node, nodes, states).length === 0) spawns.push({ kind: "openCell", fan });
+    }
     return spawns;
-  }
-
-  /** Whether `on_fail` turns a failure of this node into a skip, which it does once nothing else can move. */
-  function isCaught(node: Node | undefined): boolean {
-    if (node?.type !== "agent" || node.on_fail === undefined || node.on_fail === "abort") return false;
-    if (node.on_fail === "skip") return true;
-    return node.on_fail !== node.id && byId.get(node.on_fail)?.type === "agent" && !ancestorClosure(node).has(node.on_fail);
   }
 
   function onFailCatch(): boolean {
@@ -423,13 +427,16 @@ export function plan(
         setAbortFlag(node);
         return true;
       }
-      if (!isCaught(node)) continue;
+      if (!isCaught(node, nodes)) continue;
       // A fan-out's rows belong to the fan-out, not to the death: the step behind still reads what its workers answered.
+      // A consolidate step's tally is the same: the catch keeps it beside the error it names.
       const died = dying?.output;
-      const rows = fans.has(node.id) && isJsonObject(died)
-        ? ["all_results", "failed_items", "cancelled_items"].flatMap((key) => died[key] === undefined ? [] : [[key, died[key] as JsonValue] as const])
-        : [];
-      const kept: JsonObject = Object.fromEntries(rows);
+      const keptKeys = fans.has(node.id)
+        ? ["all_results", "failed_items", "cancelled_items"]
+        : node.consolidate !== undefined && isJsonObject(died) && Array.isArray(died["batches"]) ? Object.keys(died) : [];
+      const kept: JsonObject = isJsonObject(died)
+        ? Object.fromEntries(keptKeys.flatMap((key) => died[key] === undefined ? [] : [[key, died[key] as JsonValue] as const]))
+        : {};
       const output: JsonValue = {
         skipped: "on_fail",
         ...kept,
@@ -448,20 +455,6 @@ export function plan(
       caught = true;
     }
     return caught;
-  }
-
-  function ancestorClosure(node: Node): ReadonlySet<NodeId> {
-    const seen = new Set<NodeId>();
-    const stack = [...(node.after ?? [])];
-    for (;;) {
-      const id = stack.pop();
-      if (id === undefined) break;
-      if (seen.has(id)) continue;
-      seen.add(id);
-      const parent = byId.get(id);
-      if (parent !== undefined) stack.push(...(parent.after ?? []));
-    }
-    return seen;
   }
 
   /** Nothing when the run has no `on_exit` step, or has started it before. */

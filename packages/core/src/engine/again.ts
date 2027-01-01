@@ -7,12 +7,14 @@ import type { Graph, JsonObject, NodeId } from "../grammar/types.ts";
 import { wireNodesOf } from "./admit.ts";
 import type { Cell } from "./fan-cell.ts";
 import { settleChild } from "./children.ts";
-import { closedRows, type FanoutItem, type FanoutRow } from "./fanout.ts";
+import { closedItems, itemStatus } from "./fanout.ts";
 import { defHash, wireStamps } from "./fingerprint.ts";
+import { readingEdges } from "./inputs.ts";
 import { readView } from "./plan.ts";
-import { fansOf } from "./resolve.ts";
+import { unmetPartial } from "./release.ts";
+import { idsOf, refNodeId } from "./resolve.ts";
 import { decodeWave, encodeWave, liveChildOf, putRow, type ChildKey, type LiveChild, type Paid, type RunWave, type WaveState } from "./run-state.ts";
-import { abortedBy, closerText, recordFrom, served, servedOf, type NodeRecord } from "./state.ts";
+import { abortedBy, closerText, recordFrom, served, type NodeRecord } from "./state.ts";
 
 /** What a child that is still at work has metered by now. */
 export type Spent = (child: ChildKey) => Paid;
@@ -38,7 +40,7 @@ export function cutShort(stored: RunWave, launched: JsonObject, id: NodeId): Run
       if (wave.rows.get(id)?.has(index) !== true && !atWork.has(index)) putRow(wave, id, index, { kind: "child", item, ms: 0, attempts: 0, ...KILLED });
     });
   } else if (atWork.size === 0) wave.records.set(id, recordFrom(wireStamps(wireNodesOf(launched)).stamp(id), KILLED));
-  for (const [fan, cell] of wave.cells) if (cell.partner === id) wave.cells.set(fan, { ...cell, disabled: true });
+  for (const [fan, cell] of wave.cells) if (cell.partner === id) wave.cells.set(fan, { ...cell, disabled: true, pending: [] });
   return encodeWave(wave);
 }
 
@@ -46,30 +48,37 @@ type Again = {
   readonly wave: RunWave;
   /** The steps that had left something, or were at work, and start over. */
   readonly again: readonly NodeId[];
+  /** Of an amendment the finished steps behind a result that is made anew, which start again; of a retry those that read
+   *  something of the earlier result, which stay as they are. */
+  readonly invalidated: readonly { readonly step: NodeId; readonly status: string }[];
 };
 
 /** A run that is over with every failed step, and every step skipped behind one, forgotten so its `when` may read true
- *  now; answered fan-out items stand unless `whole`. */
+ *  now; answered fan-out items stand unless `whole`. A consolidate step that lost some of the answers goes on for them only
+ *  when a step failed because of that: a graph that took what there was has provided for the loss. */
 export function retried(stored: RunWave, graph: Graph, whole: boolean): Again {
   const wave = decodeWave(stored, graph);
   const { states } = readView(graph.nodes, wave.records);
-  const fans = fansOf(graph.nodes);
-  const again: NodeId[] = [];
-  for (const [id, record] of [...wave.records]) {
-    // An answer that a dying step left can read `done`: that step has not failed.
-    if (record.status !== "failed" || states.get(id) === "done") continue;
+  const ids = idsOf(graph.nodes);
+  const folds = new Set([...wave.cells.values()].map(({ partner }) => partner));
+  const blocking = new Set(graph.nodes.flatMap((node) => states.get(node.id) === "failed" ? unmetPartial(node, states, new Set()) : []).filter((id) => folds.has(id)));
+  // An answer that a dying step left can read `done`: that step has not failed.
+  const again = [...wave.records].flatMap(([id, { status }]) => blocking.has(id) || (status === "failed" && states.get(id) !== "done") ? [id] : []);
+  const readers = waitersOn([...blocking], readingEdges(graph));
+  const invalidated = [...wave.records].flatMap(([step, { status }]) => readers.has(step) && served(status) && !again.includes(step) ? [{ step, status }] : []);
+  for (const node of graph.nodes) {
+    const { id } = node;
+    const fanout = node.type === "agent" ? node.fanout : undefined;
+    const record = wave.records.get(id);
+    if (record === undefined || !again.includes(id)) continue;
     pay(wave, id, record);
+    wave.records.delete(id);
     // Only the rows of a fan-out are its items'; another step may have answered with the same name.
-    if (!whole && fans.has(id) && closedRows(record).some((row) => served(row.status))) reopen(wave, id, record, (row) => served(row.status));
-    else {
-      wave.records.delete(id);
-      const cell = wave.cells.get(id);
-      if (cell !== undefined) {
-        payBatches(wave, cell);
-        wave.cells.delete(id);
-      }
-    }
-    again.push(id);
+    if (whole || fanout === undefined) continue;
+    // A row is kept by its place in the list, and a list that is made anew may have another item there.
+    if (fanout.items_from !== undefined && again.includes(refNodeId(fanout.items_from, ids))) continue;
+    const rows = new Map([...closedItems(record)].filter(([, row]) => served(itemStatus(row))));
+    if (rows.size > 0) wave.rows.set(id, rows);
   }
   const behind = waitersOn(again, graph.nodes);
   for (const { id } of graph.nodes) {
@@ -77,7 +86,13 @@ export function retried(stored: RunWave, graph: Graph, whole: boolean): Again {
     wave.records.delete(id);
     again.push(id);
   }
-  return { wave: encodeWave(settled(wave, again)), again };
+  for (const [fan, cell] of [...wave.cells]) {
+    if (!again.includes(cell.partner)) continue;
+    // The batches that answered stand while the rows do that they took in.
+    if (!whole && !unread(cell) && (served(wave.records.get(fan)?.status) || wave.rows.has(fan))) wave.cells.set(fan, { ...cell, disabled: false });
+    else dropCell(wave, cell);
+  }
+  return { wave: encodeWave(settled(wave, again)), again, invalidated };
 }
 
 export type Amended = Again & {
@@ -93,8 +108,6 @@ export type Amended = Again & {
   readonly changedFields: readonly { readonly step: NodeId; readonly fields: readonly string[] }[];
   /** The steps with a child still present whose definition stands; a receipt names only those that had started. */
   readonly keepRunning: readonly NodeId[];
-  /** The finished steps whose result the amendment invalidates and starts again. */
-  readonly invalidated: readonly { readonly step: NodeId; readonly status: string }[];
   /** The steps whose work the amendment sets against the new graph: added, changed, or behind one. */
   readonly affected: readonly NodeId[];
   /** Of a stopped run, which goes on now: the steps that have no result. Whether each gets to run is for the steps before it to say. */
@@ -146,15 +159,7 @@ export function amended(stored: RunWave, from: JsonObject, to: JsonObject, spent
   }
   for (const table of [wave.rows, wave.plans, wave.drain]) for (const id of [...table.keys()]) if (!stands(id)) table.delete(id);
   for (const [fan, cell] of [...wave.cells]) {
-    if (stands(fan) && stands(cell.partner)) continue;
-    payBatches(wave, cell);
-    wave.cells.delete(fan);
-    // The new consolidate step wants the rows of a fan-out that may be over: its record is opened, and it closes again at once.
-    const record = wave.records.get(fan);
-    if (record !== undefined) {
-      pay(wave, fan, record);
-      reopen(wave, fan, record, () => true);
-    }
+    if (!stands(fan) || !stands(cell.partner) || (unread(cell) && !wave.records.has(cell.partner))) dropCell(wave, cell);
   }
   const added = [...now.keys()].filter((id) => !old.has(id));
   const changed = [...now.keys()].filter((id) => old.has(id) && !sameNode(id));
@@ -176,23 +181,8 @@ export function amended(stored: RunWave, from: JsonObject, to: JsonObject, spent
   };
 }
 
-/** A fan-out that is over, back to the rows it keeps; the rest of its items start again. */
-function reopen(wave: WaveState, id: NodeId, record: NodeRecord, keeps: (row: FanoutRow) => boolean): void {
-  wave.records.delete(id);
-  const rows = new Map<number, FanoutItem>();
-  closedRows(record).forEach((row, index) => { if (keeps(row)) rows.set(index, itemOf(row)); });
-  if (rows.size > 0) wave.rows.set(id, rows);
-}
-
-/** How long the item ran is not in its row, and neither is what it cost: the step's record had the sum. */
-function itemOf({ item, status, error_class: errorClass, error, output, attempts, remaining, ...rest }: FanoutRow): FanoutItem {
-  return {
-    kind: "child", item, status, ms: null, ...servedOf(rest),
-    ...(errorClass === undefined ? {} : { errorClass }), ...(error === undefined ? {} : { error }),
-    ...(output === undefined ? {} : { output }), ...(attempts === undefined ? {} : { attempts }),
-    ...(remaining === undefined ? {} : { remaining }),
-  };
-}
+/** Its inputs could not be read, so no batch ever had them; a kill only closes a cell that has begun one. */
+const unread = (cell: Cell): boolean => cell.disabled && cell.next === 1;
 
 /** No batch is half dispatched, and the run is no longer aborted by a step that is gone (an abort by one that stands
  *  would die the same death). */
@@ -217,8 +207,9 @@ function pay(wave: WaveState, id: NodeId, { spend = 0, attempts = 0 }: NodeRecor
 
 /** No batch stands over answers that no longer exist: the cell goes, and what its batches spent stays, because a
  *  budget is the run's. */
-function payBatches(wave: WaveState, cell: Cell): void {
+function dropCell(wave: WaveState, cell: Cell): void {
   for (const { spend = 0, attempts = 0 } of cell.finals) add(wave, cell.partner, { spend, attempts });
+  wave.cells.delete(cell.fan);
 }
 
 /** Pays what a child at work has metered. An item that the quorum cancelled is at work beside its row for one wake, and the row has it. */

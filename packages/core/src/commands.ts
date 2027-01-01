@@ -8,6 +8,7 @@ import type { GraphWarning } from "./grammar/errors.ts";
 import { toGraph } from "./grammar/parse.ts";
 import type { NodeId } from "./grammar/types.ts";
 import { nodeId } from "./grammar/wire.ts";
+import { sortedPythonJson } from "./json.ts";
 import { materialize, type LaunchRefusal } from "./launch.ts";
 import { answer, next, refuseOthers, saidBy, startOf, timeOf, type EndedStep, type Host, type Opening, type Receipt, type Run, type Seen } from "./run.ts";
 
@@ -50,7 +51,8 @@ export type Command = { readonly id: string; readonly revision?: number } & (
   | { readonly do: "stop" }
   /** Ends one agent or one command, whose step fails, or fails it before it starts. The others go on. */
   | { readonly do: "kill"; readonly step: string }
-  /** Runs what failed again, in a run that is over; every item of a fan-out that answered stands unless `whole` asks. */
+  /** Runs what failed again, in a run that is over, with a consolidate step whose lost answers made a step fail; every item of
+   *  a fan-out and every batch that answered stands unless `whole` asks. */
   | { readonly do: "retry"; readonly whole?: boolean }
   /** Goes on with another graph `amendment` has judged; refused when it would rerun a finished unedited step `accept` does not name. */
   | { readonly do: "amend"; readonly launch: NewLaunch; readonly accept?: readonly string[] });
@@ -103,7 +105,13 @@ export function amendment(run: Run, graph: unknown, { env, args = {} }: Pick<Ope
   const door = materialize(graph, args, env);
   if (!door.ok) return { refused: door };
   const { model, restartLimit } = run.launch;
-  const { graph: judged, programs, widths } = runLaunch(door, { model, caps: env.caps, restartLimit: restartLimit ?? Number.POSITIVE_INFINITY });
+  // A step that only has its keys in another order is the run's own, to a driver that compares the two as text as well.
+  const own = wireNodesOf(run.launch.graph);
+  const nodes = [...wireNodesOf(door.graph)].map(([id, node]) => {
+    const was = own.get(id);
+    return was !== undefined && sortedPythonJson(was) === sortedPythonJson(node) ? was : node;
+  });
+  const { graph: judged, programs, widths } = runLaunch({ ...door, graph: { ...door.graph, nodes } }, { model, caps: env.caps, restartLimit: restartLimit ?? Number.POSITIVE_INFINITY });
   const { again, ended, discarded, added, changed, removed, changedFields, keepRunning, invalidated, affected, pending } = amended(run.wave, run.launch.graph, judged, () => ({ spend: 0, attempts: 0 }));
   const started = startedIn(run, ended);
   return {
@@ -121,6 +129,9 @@ function endedSteps(graph: Parameters<typeof toGraph>[0], keys: RunWave["live"])
     return { step: child.node.id, ...("index" in child ? { item: child.index } : {}) };
   });
 }
+
+/** The steps that a retry of a run that is over would start again, for whoever is about to tell it. */
+export const wouldRetry = (run: Run): readonly NodeId[] => retried(run.wave, toGraph(run.launch.graph), false).again;
 
 type Told = { readonly run: Run; readonly receipt: Receipt };
 
@@ -177,10 +188,10 @@ function obey(run: Run, command: Command, seen: Seen, nowMs: number): Told {
       }
       if (run.ended?.verdict === "stopped") return no("stopped", "the run was stopped: amend it to go on");
       if (run.ended?.verdict !== "failed") return no("nothing_failed", over);
-      const { wave, again } = retried(run.wave, toGraph(run.launch.graph), command.whole === true);
+      const { wave, again, invalidated } = retried(run.wave, toGraph(run.launch.graph), command.whole === true);
       // A run can fail with no step failed (a dead end, an abort, a crash): nothing to run again, and the receipt says so.
       if (again.length === 0) return no("nothing_failed", over);
-      return { run: goingOn(withWave(run, wave, nowMs), again, nowMs), receipt: { again } };
+      return { run: goingOn(withWave(run, wave, nowMs), again, nowMs), receipt: { again, ...(invalidated.length === 0 ? {} : { invalidated }) } };
     }
     case "amend": {
       const { launch, accept = [] } = command;
@@ -226,7 +237,9 @@ function goingOn({ ended: _ended, endedAtMs: _at, ledger: _ledger, ...run }: Run
   const stale = (key: string): boolean => again.some((id) => {
     if (key === id) return true;
     const index = key.startsWith(`${id}#`) ? key.slice(id.length + 1) : undefined;
-    return index !== undefined && run.children[key] === undefined && run.wave.rows[id]?.[index] === undefined;
+    if (index === undefined || run.children[key] !== undefined || run.wave.rows[id]?.[index] !== undefined) return false;
+    // A batch its cell kept is still the step's answer, so its times stay as a kept fan row's do.
+    return !Object.values(run.wave.cells).some((cell) => cell?.partner === id && cell.finals.some(({ batch }) => String(batch) === index));
   });
   return {
     ...run, held: false, wakeAtMs: nowMs, revision: (run.revision ?? 0) + 1,
