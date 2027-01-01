@@ -11,7 +11,7 @@ import * as McpServer from "effect/ai/McpServer";
 import * as Tool from "effect/ai/Tool";
 import * as Toolkit from "effect/ai/Toolkit";
 import type { CallOf } from "./adapter.ts";
-import { NEEDED } from "./approval.ts";
+import { NEEDED, type Yes } from "./approval.ts";
 import { sessionThatAsks } from "./harnesses.ts";
 import { hasMail, inbox } from "./news.ts";
 import type { Refused } from "./refused.ts";
@@ -44,14 +44,14 @@ const weef = Tool.make("weef", {
 const callOf: CallOf = (action, run, args) => `weef ${JSON.stringify({ action, run, ...args })}`;
 
 /** Puts the commands of a graph to the person at the client. Nobody there, or a no, is a no. */
-const askedOf = (no: Refused): Effect.Effect<readonly string[], Refused, McpServerClient> => {
+const askedOf = (no: Refused): Effect.Effect<Yes, Refused, McpServerClient> => {
   const commands = no.more["commands"] as readonly { readonly approve: string; readonly asks: string }[];
   return McpServer.elicit({
     message: `May weef run ${commands.length === 1 ? "this command" : "these commands"} on this machine?\n${commands.map(({ asks }) => asks).join("\n")}`,
     schema: Schema.Struct({ allow: Schema.Boolean.annotate({ title: "Allow", description: "Allow exactly these commands for this run" }) }),
   }).pipe(
     Effect.catchCause(() => Effect.fail(no)),
-    Effect.flatMap(({ allow }) => allow ? Effect.succeed(commands.map(({ approve }) => approve)) : Effect.fail(no)),
+    Effect.flatMap(({ allow }) => allow ? Effect.succeed({ ids: commands.map(({ approve }) => approve) }) : Effect.fail(no)),
   );
 };
 

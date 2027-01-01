@@ -28,7 +28,7 @@ export function validate(raw: unknown, env: ValidateEnv): ValidateResult {
   const judged = judge(raw, env);
   if (!judged.ok) return judged;
   const { document, baked, warnings } = judged;
-  const routed = routeNodes(baked, env);
+  const routed = routeNodes(baked, env, { filled: false });
   if (!routed.ok) return routed;
   return { ok: true, graph: toGraph(document), document, baked, resolvedRoutes: routed.routes, warnings };
 }
@@ -74,8 +74,8 @@ export function judge(raw: unknown, env: ValidateEnv, { authored } = { authored:
 
 /** Settle the route of every agent and write it into the nodes of `baked`, which a launch stores: run it once, after the last
  * change to a node. */
-export function routeNodes(baked: Dict, env: ValidateEnv): { readonly ok: true; readonly routes: ResolvedRoutes } | Refused {
-  const profileRows = profileErrors(baked, env);
+export function routeNodes(baked: Dict, env: ValidateEnv, { filled } = { filled: true }): { readonly ok: true; readonly routes: ResolvedRoutes } | Refused {
+  const profileRows = profileErrors(baked, env, filled);
   if (profileRows.length > 0) return failWith(profileRows);
   const policyRows = modelPolicyRows(baked, env);
   if (policyRows.length > 0) return failWith(policyRows);

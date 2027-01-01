@@ -168,7 +168,7 @@ test("a dead driver and a new goal lose no text, and the agent that worked on he
   at.letGo("a");
   assert.equal(verdict(await at.status(run, "wait")), "done");
   const [first = "", ...more] = ["b#0", "b#0@1"].flatMap((key) => at.promptsOf(run, key));
-  assert.deepEqual([first.startsWith("do b differently"), lateIn(first), more], [true, ["- MARK-TWO use the small font"], []]);
+  assert.deepEqual([first.includes("\n\ndo b differently"), lateIn(first), more], [true, ["- MARK-TWO use the small font"], []]);
   assert.deepEqual(at.gateway.steered.map(({ text }) => text), ["MARK-ONE you are still there"]);
   assert.equal((await at.starts(3)).length, 3, "the agent that worked on was asked again");
 });

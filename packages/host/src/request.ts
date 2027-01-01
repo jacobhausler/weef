@@ -39,6 +39,7 @@ export const WORDS = {
   source: "save: where the graph came from.",
   check: "library: judge each graph as a launch would.",
   approve: "the ids of the commands that this run may make, from what a refusal names; without, it says which it wants",
+  approve_env: "beside `approve`: the names of the variables that the checks among those commands get beside PATH, HOME and the like, in place of all there are. A later yes can only add to them",
   add: "the file or the package of an adapter, which this makes known",
   owner: "the session that asks, as <harness>:<id>; otherwise found from the variables of its harness",
 } as const;

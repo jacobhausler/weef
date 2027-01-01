@@ -3,7 +3,7 @@ import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 import * as Schedule from "effect/Schedule";
 import { amendment, staleRevision, type Receipt } from "@weefco/weef-core";
-import { allowedIn, NEEDED } from "./approval.ts";
+import { allowedIn, NEEDED, type Yes } from "./approval.ts";
 import { readConfig } from "./config.ts";
 import { dispatch } from "./dispatch.ts";
 import { keeper, RUN_ENV, tellRun } from "./driver.ts";
@@ -13,7 +13,7 @@ import { runOf as runOfLane } from "./lanes.ts";
 import { amending, diskHere, envOf, judged, startable, refusedBy, refuseFolded, refuseJudged, refuseUnserved, started, sourceIn, type Launch } from "./launch.ts";
 import { cardOf, everySaved, inEntry, keep, nameOf, savedGraph, tagsOf, turnLimitWarning, whole, type Source } from "./library.ts";
 import { hasRead, unheard } from "./news.ts";
-import { patched } from "./patch.ts";
+import { graphOf, patched } from "./patch.ts";
 import { Refused } from "./refused.ts";
 import type { Request } from "./request.ts";
 import { brief, detailed, dirOf, lineOf, newestRuns, runOf, wordOf, type Kept, type Status } from "./runs.ts";
@@ -25,8 +25,8 @@ import { isObject, type Json } from "./json.ts";
 export type Caller = {
   /** The session that asks. It owns what it starts, and what it is shown is no news to it any more. */
   readonly owner: string | undefined;
-  /** The ids of the commands that a person has allowed. */
-  readonly approve: readonly string[] | undefined;
+  /** The commands that a person has allowed. */
+  readonly approve: Yes | undefined;
 };
 
 /** `code` is what the command exits with: 0 it did what it says, 1 the run ended badly, 3 the run did not take it. */
@@ -145,11 +145,12 @@ const checked = (request: Request) => Effect.gen(function* () {
   const source = yield* sourceOf(request);
   const params = isObject(source.graph) ? paramsOf(source.graph, source.meta["params"]) : {};
   const open = opensOf(params, isObject(source.graph) ? source.graph : {});
-  const values = request.values ?? (Object.keys(open).length === 0 ? undefined : open);
+  const { values } = request;
+  const guesses = values === undefined && Object.keys(open).length > 0 ? open : undefined;
   const { harnesses, on } = yield* readConfig;
   const names = Object.keys(harnesses).length > 0 ? Object.keys(harnesses) : yield* installedHarnesses;
   if (request.on === undefined && on === undefined && names.length > 1) {
-    const tried = yield* Effect.forEach(names, (name) => Effect.result(judged(source, { on: name, model: request.model, concurrency: request.concurrency, values })));
+    const tried = yield* Effect.forEach(names, (name) => Effect.result(judged(source, { on: name, model: request.model, concurrency: request.concurrency, values, guesses })));
     const taken = tried.flatMap((one, at) => Result.isSuccess(one) ? [{ name: names[at] ?? "", ...one.success }] : []);
     const here = taken.filter(({ absent }) => absent === undefined);
     const refused = tried.flatMap((one, at) => Result.isFailure(one) ? [{ name: names[at] ?? "", no: one.failure }] : []);
@@ -165,7 +166,7 @@ const checked = (request: Request) => Effect.gen(function* () {
         `no harness is preferred here: give --on one of ${(here.length > 0 ? here : taken).map(({ name }) => name).join(", ")}`,
       ] };
   }
-  const { harness, warnings } = yield* judged(source, { on: request.on, model: request.model, concurrency: request.concurrency, values });
+  const { harness, warnings } = yield* judged(source, { on: request.on, model: request.model, concurrency: request.concurrency, values, guesses });
   return { ok: true, on: harness, ...(Object.keys(params).length === 0 ? {} : { params }), warnings };
 });
 
@@ -256,13 +257,11 @@ const amended = (request: Request, { approve }: Caller): Effect.Effect<Reply, Re
   if (request.action === "diff" || request.dry_run === true) return fine(would);
   const accepted = accept.includes("*") ? would.discarded : accept;
   // An amendment that the run will not take asks nobody for anything.
-  if (would.discarded.every((step) => accepted.includes(step))) {
-    yield* Effect.scoped(Effect.gen(function* () {
-      const store = yield* openStore(yield* dirOf(id));
-      store.allow(yield* Effect.fromResult(allowedIn(launch.graph, approve, store.isAllowed)));
-    }));
-  }
-  return receiptOf(yield* tellRun(id, { do: "amend", launch, accept: accepted, ...revisionOf(request) }));
+  const allowed = !would.discarded.every((step) => accepted.includes(step)) ? [] : yield* Effect.scoped(Effect.gen(function* () {
+    const store = yield* openStore(yield* dirOf(id));
+    return yield* Effect.fromResult(allowedIn(launch.graph, approve, (command) => store.variablesFor(command) !== undefined));
+  }));
+  return receiptOf(yield* tellRun(id, { do: "amend", launch, accept: accepted, ...revisionOf(request) }, allowed));
 });
 
 /** A graph is judged with those that it includes and saved without them, so that it follows them when they change. */
@@ -275,13 +274,13 @@ const saved = (request: Request): Effect.Effect<Reply, Refused> => Effect.gen(fu
   if (from !== undefined && from.status.about.includes !== undefined) {
     return yield* no(`the graph of this run has the steps of ${from.status.about.includes.join(", ")} in it, and saved like that it would not follow them: save the graph file that includes them`);
   }
-  const entry = inEntry(from === undefined ? given : from.document.launch.graph);
+  const entry = inEntry(from === undefined ? given : graphOf(from.document));
   if ("broken" in entry) return yield* no(`that is no graph: ${entry.broken}`);
   const { graph: all, names, notes, inner } = yield* whole(entry.graph, name);
   const source: Source = { graph: all, meta: entry.meta, from: name, includes: names, notes, inner };
   const declared = paramsOf(all, params ?? entry.meta["params"]);
   const values = opensOf(declared, all);
-  const here = yield* Effect.result(judged(source, { on, model, values: Object.keys(values).length === 0 ? undefined : values }));
+  const here = yield* Effect.result(judged(source, { on, model, guesses: Object.keys(values).length === 0 ? undefined : values }));
   // A graph that is no valid graph is refused; one that this machine would not launch is kept, with what the door said.
   if (Result.isFailure(here) && (here.failure.type === "graph_invalid" || here.failure.type === "graph_unreadable")) return yield* Effect.fail(here.failure);
   const unused = Object.keys(params ?? {}).filter((key) => !Object.hasOwn(declared, key));
@@ -332,7 +331,7 @@ const opensOf = (params: Readonly<Record<string, Param>>, graph: Json): Json => 
 const verdictOf = (source: Source, request: Request): Effect.Effect<Verdict> => {
   const open = opensOf(isObject(source.graph) ? paramsOf(source.graph, source.meta["params"]) : {}, isObject(source.graph) ? source.graph : {});
   const values = Object.keys(open).length === 0 ? undefined : open;
-  return Effect.map(Effect.result(judged(source, { on: request.on, model: request.model, values })), (done): Verdict =>
+  return Effect.map(Effect.result(judged(source, { on: request.on, model: request.model, guesses: values })), (done): Verdict =>
     Result.isSuccess(done)
       ? { ok: true, ...(done.success.warnings.length === 0 ? {} : { warnings: done.success.warnings }) }
       : { ok: false, ...done.failure.said });
