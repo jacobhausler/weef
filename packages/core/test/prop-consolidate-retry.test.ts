@@ -1,7 +1,8 @@
 // A consolidate step over a random order of commands, behind a fan-out that may lose items, files, its repository and its
 // budget, and before steps that take what there is. What the run spent is what it was asked for, no answer is folded twice
 // unless a whole retry or an edit asks for it, no command changes the record of a step that it does not name, no answer stands
-// for another item than its own, and a run whose provider is back ends without an edit.
+// for another item than its own, the view says what the step waits for, and a run whose provider is back ends without an edit,
+// but for one whose fan-out failed and was caught: the step that should fold it then says so.
 import assert from "node:assert/strict";
 import test from "node:test";
 import { answerFence } from "../src/engine/answer.ts";
@@ -19,7 +20,7 @@ const OPENING = { env: { ...hostEnv(), serves: { repo: true as const } }, model:
 const PARTS = "out/parts.md";
 
 type Row = { readonly item: JsonValue; readonly status: string; readonly error_class?: string; readonly output?: { readonly of?: JsonValue } };
-type Kept = { readonly status: string; readonly output?: { readonly all_results?: readonly Row[]; readonly missing?: readonly number[]; readonly consolidated?: number; readonly read?: number } };
+type Kept = { readonly status: string; readonly error?: string; readonly output?: { readonly all_results?: readonly Row[]; readonly missing?: readonly number[]; readonly consolidated?: number; readonly read?: number } };
 
 class Provider {
   run: Run;
@@ -87,7 +88,9 @@ class Provider {
       const receipt = told[0] === undefined ? undefined : this.run.receipts?.[told[0].id];
       const again = receipt !== undefined && "again" in receipt ? receipt.again.map(String) : [];
       for (const [id, record] of Object.entries(was.wave.records)) {
-        if (!again.includes(id)) assert.equal(JSON.stringify(this.records[id]), JSON.stringify(record), `${this.#where}: the record of ${id} changed with ${JSON.stringify(told.map((one) => one.do))}, and the receipt says ${JSON.stringify(receipt)}`);
+        // `on_fail` catches a failure once nothing else can move.
+        const caught = record?.status === "failed" && this.records[id]?.status === "skipped";
+        if (!caught && !again.includes(id)) assert.equal(JSON.stringify(this.records[id]), JSON.stringify(record), `${this.#where}: the record of ${id} changed with ${JSON.stringify(told.map((one) => one.do))}, and the receipt says ${JSON.stringify(receipt)}`);
       }
       told = [];
       if (JSON.stringify(this.run) === JSON.stringify(was)) return;
@@ -107,7 +110,7 @@ function rowsOf(text: string): readonly Fold[] {
 test("a consolidate step over random commands spends what it was asked for, leaves alone what it does not name, and ends without an edit", () => {
   const seen = {
     retried: 0, whole: 0, stopped: 0, amended: 0, edited: 0, killed: 0, foldedAgain: 0, batches: 0,
-    failedItem: 0, cancelledItem: 0, fileTaken: 0, repoTaken: 0, budgetUsedUp: 0, leftPartial: 0, askedPartial: 0, readEarlier: 0, listAnew: 0, listKept: 0,
+    failedItem: 0, cancelledItem: 0, fileTaken: 0, repoTaken: 0, budgetUsedUp: 0, leftPartial: 0, askedPartial: 0, readEarlier: 0, listAnew: 0, listKept: 0, waitsForInput: 0, fanCaught: 0,
   };
   for (let nth = 0; nth < CASES; nth += 1) {
     const seed = (SEED + nth * 7919) >>> 0;
@@ -123,11 +126,13 @@ test("a consolidate step over random commands spends what it was asked for, leav
     const quorum: JsonObject = r.pick([{}, { quorum_mode: "all" }, { quorum: 1 + r.int(items.length - 1) }]);
     const capped = r.chance(0.15);
     const lateInput = r.chance(0.15);
+    const beside = lateInput || r.chance(0.3);
+    const caught: JsonObject = r.chance(0.3) ? { on_fail: "skip" } : {};
     const graph: JsonObject = {
       name: "fold", ...(capped ? { budget: { tokens: 20 + r.int(60) } } : {}), nodes: [
-        { id: "fan", type: "agent", goal: "do {item}", retry: { bounded: 0, transient: 0 }, fanout: { goal: "do {item}", items, ...quorum }, ...promise },
+        { id: "fan", type: "agent", goal: "do {item}", retry: { bounded: 0, transient: 0 }, fanout: { goal: "do {item}", items, ...quorum }, ...promise, ...caught },
         agent("ctx"),
-        agent("fold", { after: lateInput ? ["fan", "ctx"] : ["fan"], ...(lateInput ? { inputs: ["ctx.rules"] } : {}), consolidate: { from: "fan", batch: r.pick([1, 1, 2, 3]) } }),
+        agent("fold", { after: beside ? ["fan", "ctx"] : ["fan"], ...(lateInput ? { inputs: ["ctx.rules"] } : {}), consolidate: { from: "fan", batch: r.pick([1, 1, 2, 3]) } }),
         // It takes away what the fan-out left.
         agent("move", { after: ["fan"] }),
         agent("report", { after: ["fold"], after_partial: true }),
@@ -194,6 +199,7 @@ test("a consolidate step over random commands spends what it was asked for, leav
     const check = (): void => {
       assert.equal(view(world.run).spend ?? 0, world.paid, `${where}: the run says it spent ${String(view(world.run).spend)} where it was asked ${String(world.paid)}`);
       const { fan, fold, report, redo } = world.records;
+      assert.notEqual(world.run.ended?.closer?.kind, "graph-stuck", `${where}: the run ended, and no step says why`);
       const rows = fan?.output?.all_results ?? [];
       if (rows.some(({ status, error_class: why }) => status === "failed" && why !== "cancelled")) seen.failedItem += 1;
       if (rows.some(({ error_class: why }) => why === "cancelled")) seen.cancelledItem += 1;
@@ -228,6 +234,11 @@ test("a consolidate step over random commands spends what it was asked for, leav
         if (edited === "fold") allowed += 1;
       }
       if (world.run.ended !== undefined) check();
+      const fold = view(world.run).steps.find(({ id }) => id === "fold");
+      // A run that its budget is ending starts nothing more, whatever a step waits for.
+      if (world.run.ended !== undefined || capped || fold?.state !== "pending") continue;
+      assert.notDeepEqual(fold.waitsFor, [], `${where}: the consolidate step has not begun, and the view says that it waits for nothing`);
+      if (world.records["fan"] !== undefined) seen.waitsForInput += 1;
     }
 
     // The provider is back: an owner who only answers, retries and amends without a change brings the run to its end.
@@ -237,7 +248,9 @@ test("a consolidate step over random commands spends what it was asked for, leav
       else if (world.run.ended?.verdict === "failed") assert.ok(retry(false), `${where}: a run with its provider back failed, and nothing more could be done`);
     }
     if (world.run.ended?.verdict === "partial") seen.budgetUsedUp += 1;
-    assert.ok(world.run.ended?.verdict === "done" || (capped && world.run.ended?.verdict === "partial"), `${where}: the run ended ${String(world.run.ended?.verdict)}`);
+    const { fan, fold } = world.records;
+    if (fan?.status === "skipped" && /fan-out fan (?:failed|skipped)$/u.test(fold?.error ?? "")) seen.fanCaught += 1;
+    else assert.ok(world.run.ended?.verdict === "done" || (capped && world.run.ended?.verdict === "partial"), `${where}: the run ended ${String(world.run.ended?.verdict)}`);
     check();
   }
 });

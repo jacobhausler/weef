@@ -352,6 +352,16 @@ test("an abort stands until the step that caused it is another, or runs again", 
   assert.deepEqual(again.atWork, ["a#0@1"]);
 });
 
+test("an aborted run begins no consolidate step that is edited", () => {
+  const world = new World({ name: "abort", nodes: [
+    { id: "fan", type: "agent", goal: "do {item}", fanout: { goal: "do {item}", items: ["p", "q"], quorum_mode: "all" } },
+    agent("fold", { after: ["fan"], consolidate: { from: "fan", batch: 2 } }), agent("side", { on_fail: "abort" }),
+  ], result: "fold" });
+  world.end("fan#0").end("fan#1").end("fold#1").end("side#0", "dies");
+  world.amend((graph) => { goalOf(graph, "fold", "another"); }, ["fold"]);
+  assert.deepEqual([world.view.state === "over" && world.view.why, world.atWork, world.state("fold")], ["aborted by side", [], "pending"]);
+});
+
 test("the graph a run holds goes through the door again as it is", () => {
   const world = new World({ ...FAN, defaults: { max_turns: 7 } });
   world.end("fan#0");
@@ -527,6 +537,7 @@ test("a retry that asks a consolidate step for lost answers names what read its 
     agent("fold", { after: ["fan"], consolidate: { from: "fan", batch: 1 } }),
     agent("report", { after: ["fold"], after_partial: true }), agent("sent", { after: ["report"] }),
     agent("redo", { after: ["fold"], after_partial: true, fanout: { goal: "redo {item}", items_from: "fold.missing", quorum: 2 } }),
+    agent("all", { after: ["fold"], after_partial: true, when: "out.fold.consolidated == 4", skip_ok: true }),
     agent("next", { after: ["fold"] }), agent("side"),
   ], result: "next" });
   for (const at of [0, 1, 2, 3]) world.end(`fan#${String(at)}`, { ok: at });
@@ -534,7 +545,7 @@ test("a retry that asks a consolidate step for lost answers names what read its 
   world.end("report#0").end("sent#0").end("side#0").end("redo#0", { redid: 1 }).end("redo#1", "dies");
   const receipt = world.tell({ do: "retry" });
   assert.ok("again" in receipt);
-  assert.deepEqual([[...receipt.again].sort(), receipt.invalidated], [["fold", "next", "redo"], [{ step: "report", status: "done" }, { step: "sent", status: "done" }]]);
+  assert.deepEqual([[...receipt.again].sort(), receipt.invalidated], [["all", "fold", "next", "redo"], [{ step: "report", status: "done" }, { step: "sent", status: "done" }]]);
   assert.deepEqual(world.atWork, ["fold#5@1", "fold#6@1"]);
   world.end("fold#5@1").end("fold#6@1", "dies");
   assert.deepEqual([(world.record("fold")["output"] as JsonObject)["missing"], world.atWork], [[2], ["redo#0@1"]]);
@@ -593,6 +604,19 @@ test("a consolidate step that starts over waits for a step before it that runs a
   assert.deepEqual(cannot.atWork, ["fold#1@1"]);
 });
 
+test("a consolidate step that starts over and cannot read its inputs fails in that wake, and not when something else ends", () => {
+  const world = new World({ name: "fold", nodes: [
+    agent("ctx"), { id: "fan", type: "agent", goal: "do {item}", after: ["ctx"], fanout: { goal: "do {item}", items: ["p"] } }, agent("side"),
+    agent("fold", { after: ["fan", "ctx", "more"], inputs: ["ctx.rules"], consolidate: { from: "fan", batch: 1 } }), agent("more"),
+  ], result: "fold" });
+  world.end("more#0").end("ctx#0", { rules: "count twice" }).end("fan#0").end("fold#1");
+  world.amend((graph) => { goalOf(graph, "more", "another"); Object.assign(graph.nodes.find(({ id }) => id === "fold") ?? {}, { inputs: ["more.rules"] }); }, ["fold"]);
+  const { id = "" } = want(world.run).prompts.find(({ key }) => key === "more#0@1") ?? {};
+  const next = tell(world.run, [], { rounds: { ...world.rounds, [id]: { state: "ended", turns: spoke(answerFence({ no: 1 })), endedAtMs: world.nowMs } } }, world.host);
+  const fold = view(next).steps.find((step) => step.id === "fold");
+  assert.deepEqual([want(next).prompts.map(({ key }) => key), fold?.state === "failed" && fold.error], [["side#0"], "no item was taken in: its inputs could not be read"]);
+});
+
 test("a consolidate step that starts over waits for a step that a caught failure lets run, and for no failure beside it", () => {
   const world = new World({ name: "fold", nodes: [
     { id: "fan", type: "agent", goal: "do {item}", fanout: { goal: "do {item}", items: ["p", "q"], quorum_mode: "all" } },
@@ -615,13 +639,13 @@ test("a consolidate step that starts over waits for a step that a caught failure
 const ENDED: readonly { readonly what: string; readonly fan: JsonObject; readonly budget?: number; readonly since: (world: World) => void }[] = [
   { what: "a file it left that a later step has moved", fan: { effects: [{ file: "out/parts.md" }] }, since: ({ files }) => { delete files["out/parts.md"]; } },
   { what: "a repository that a later step writes in", fan: { repo: "/srv/repo" }, since: ({ dirty }) => { dirty.add("/srv/repo"); } },
-  { what: "a budget that refused some of its items", fan: {}, budget: 60, since: () => {} },
+  { what: "a budget that refused some of its items", fan: { fanout: { goal: "do {item}", items: ["p", "q", "r", "s", "t"], quorum_mode: "all" } }, budget: 80, since: () => {} },
 ];
 
 test("what a fan-out came to stands whatever happens to its files, its repository and the budget, and its consolidate step goes on with it", () => {
-  for (const { what, fan: more, budget, since } of ENDED) for (const how of ["another step is edited", "its consolidate step is edited", "a lost batch is asked again"]) {
+  for (const { what, fan: more, budget, since } of ENDED) for (const how of ["another step is edited", "its consolidate step is edited", "a lost batch is asked again", "the run is stopped and goes on"]) {
     // A run that a budget has ended starts nothing new, and no retry takes it up.
-    if (budget !== undefined && how !== "another step is edited") continue;
+    if (budget !== undefined && (how === "its consolidate step is edited" || how === "a lost batch is asked again")) continue;
     const where = `${what}, and ${how}`;
     const world = new World({ name: "ended", item_concurrency: 1, ...(budget === undefined ? {} : { budget: { tokens: budget } }), nodes: [
       { id: "fan", type: "agent", goal: "do {item}", fanout: { goal: "do {item}", items: ["p", "q", "r", "s", "t"] }, ...more },
@@ -635,7 +659,10 @@ test("what a fan-out came to stands whatever happens to its files, its repositor
     since(world);
     if (how === "another step is edited") world.amend((graph) => { goalOf(graph, "side", "another"); });
     else if (how === "its consolidate step is edited") world.amend((graph) => { goalOf(graph, "fold", "another"); });
-    else {
+    else if (how === "the run is stopped and goes on") {
+      world.tell({ do: "stop" });
+      world.amend(() => {});
+    } else {
       for (const key of world.atWork) world.end(key, "dies");
       assert.deepEqual([...steps(world.tell({ do: "retry" }))].sort(), ["fold", "side"], where);
     }
