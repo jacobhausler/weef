@@ -149,7 +149,7 @@ export function materialize(input: unknown, args: LaunchArgs, env: ValidateEnv):
   let stamped: Record<string, string> | undefined;
 
   if (concrete["params"] !== undefined) {
-    const seam = resolveParams(concrete, told);
+    const seam = resolveParams(concrete, told, env);
     if ("refusal" in seam) return fail(seam.refusal);
     concrete = seam.graph;
     const patched = judge(concrete, env, { authored: false });
@@ -173,6 +173,9 @@ export function materialize(input: unknown, args: LaunchArgs, env: ValidateEnv):
       const wanted = new Set([...filledKeys(concrete, args.everyText), ...arr(contract?.["required"]).filter(isStr)]);
       const missing = [...wanted].filter((key) => !Object.hasOwn(given, key)).sort();
       if (missing.length > 0) {
+        // A key this harness refuses anyway stands before any value the refusal would ask for.
+        const unserved = unservedKeys(concrete, env);
+        if (unserved !== null) return fail(unserved);
         return fail({
           errorType: "missing_run_context_keys",
           error: `run_context must bind non-empty string values for: ${missing.join(", ")}; refused before any write or spawn`,
@@ -182,7 +185,10 @@ export function materialize(input: unknown, args: LaunchArgs, env: ValidateEnv):
     }
     if (contract !== undefined) {
       const filled = fillContract(contract, told);
-      if ("refusal" in filled) return fail(filled.refusal);
+      if ("refusal" in filled) {
+        const unserved = unservedKeys(concrete, env);
+        return fail(unserved ?? filled.refusal);
+      }
       binding = filled.binding === undefined ? undefined : { kind: "map", map: filled.binding };
     }
   }
@@ -246,7 +252,7 @@ type Seam = { readonly graph: MutableJsonObject; readonly binding: Record<string
 
 /** The contract resolved into the effective binding and the seam-free graph, with EVERY violation in
  *  one refusal, in order: unknown keys, the declared ones, materialization, totality on the final graph. */
-function resolveParams(graph: MutableJsonObject, told: RunContextTold | undefined): Seam {
+function resolveParams(graph: MutableJsonObject, told: RunContextTold | undefined, env: ValidateEnv): Seam {
   if (told?.kind === "seed") {
     return { refusal: violationRefusal([{ slot: "run_context", msg: "a seed (string) binding cannot satisfy a params contract — pass a map" }]) };
   }
@@ -329,9 +335,12 @@ function resolveParams(graph: MutableJsonObject, told: RunContextTold | undefine
     delete n["by"];
   }
 
+  const concrete: MutableJsonObject = { ...graph, nodes: kept };
+  delete concrete["params"];
+
   // The totality pass asks the owner of the `{run.KEY}` enumeration, over the MATERIALIZED graph: a
   // reference that lived only in an unchosen `by` case counts for nothing — which is the point.
-  const finalRefs = referKeys({ ...graph, nodes: kept });
+  const finalRefs = referKeys(concrete);
   for (const slot of Object.keys(params).sort()) {
     const d = obj(params[slot]) ?? {};
     if (Object.hasOwn(eff, slot)) {
@@ -342,10 +351,12 @@ function resolveParams(graph: MutableJsonObject, told: RunContextTold | undefine
       flag(slot, "required pin is unbound — pin slots carry run content and are never defaulted");
     }
   }
-  if (violations.length > 0) return { refusal: violationRefusal(violations) };
+  if (violations.length > 0) {
+    // A key this harness refuses anyway stands before any value the refusal above would ask for.
+    const unserved = unservedKeys(concrete, env);
+    return { refusal: unserved ?? violationRefusal(violations) };
+  }
 
-  const concrete: MutableJsonObject = { ...graph, nodes: kept };
-  delete concrete["params"];
   return { graph: concrete, binding: eff };
 }
 

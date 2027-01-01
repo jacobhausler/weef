@@ -188,3 +188,40 @@ test("a saved graph asks for a value that is left only in a bead_close, and star
   assert.match(out.refused.error, /'?id'?/u);
   await at.ok("run", "--from", "close", "--values", '{"id":"b-1"}', "--dry-run");
 });
+
+test("a key the harness refuses anyway is refused at once, before any value is asked for", async () => {
+  // The stand-in does not serve `bead_close`: no value could make the step start, so a saved graph without one is not asked.
+  const at = atWith();
+  await at.ok("save", "close", at.file("close.json", {
+    name: "close",
+    run_context: { required: ["id"] },
+    nodes: [{ id: "b", type: "agent", goal: "do {run.id}", bead_close: { store: "/tmp/none", id: "{run.id}" } }],
+  }));
+  const contract = await at.weef("run", "--from", "close", "--dry-run");
+  assert.equal(contract.code, 2, JSON.stringify(contract.out));
+  assert.equal(contract.out.refused.errorType, "host_bound_key", JSON.stringify(contract.out));
+
+  const params = at.file("params.json", {
+    name: "params",
+    params: { size: { kind: "tune", domain: ["s", "l"], default: "s" }, id: { kind: "pin" } },
+    nodes: [
+      { id: "a", type: "agent", goal: "do {run.id}", where: { param: "size", in: ["l"] } },
+      { id: "b", type: "agent", goal: "do", bead_close: { store: "/tmp/none", id: "{run.id}" } },
+    ],
+  });
+  await at.ok("save", "params", params);
+  const pin = await at.weef("run", "--from", "params", "--dry-run");
+  assert.equal(pin.code, 2, JSON.stringify(pin.out));
+  assert.equal(pin.out.refused.errorType, "host_bound_key", JSON.stringify(pin.out));
+
+  // A step that `where` takes away is still no step of the launch, and its key is no refusal.
+  const dropped = at.file("dropped.json", {
+    name: "dropped",
+    params: { size: { kind: "tune", domain: ["s", "l"], default: "s" }, who: { kind: "pin" } },
+    nodes: [
+      { id: "a", type: "agent", goal: "do {run.who}" },
+      { id: "b", type: "agent", goal: "do", bead_close: { store: "/tmp/none", id: "b-1" }, where: { param: "size", in: ["l"] } },
+    ],
+  });
+  await at.ok("run", dropped, "--values", '{"size":"s","who":"w"}', "--dry-run");
+});
