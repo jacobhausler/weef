@@ -404,7 +404,7 @@ export function plan(
     for (const node of aborted === undefined ? nodes : []) {
       if (node.type !== "agent" || node.consolidate === undefined || states.get(node.id) !== "pending") continue;
       const fan = byId.get(node.consolidate.from);
-      if (fan?.type === "agent" && served(states.get(fan.id)) && ctx.cells?.has(fan.id) !== true && release.noneToCome(node)) spawns.push({ kind: "openCell", fan });
+      if (fan?.type === "agent" && served(states.get(fan.id)) && ctx.cells?.has(fan.id) !== true && noneToCome(node)) spawns.push({ kind: "openCell", fan });
     }
     return spawns;
   }
@@ -414,6 +414,14 @@ export function plan(
     if (node?.type !== "agent" || node.on_fail === undefined || node.on_fail === "abort") return false;
     if (node.on_fail === "skip") return true;
     return node.on_fail !== node.id && byId.get(node.on_fail)?.type === "agent" && !ancestorClosure(node).has(node.on_fail);
+  }
+
+  /** Whether no step before a consolidate step is still to come, and none will be once `on_fail` has caught what failed. */
+  function noneToCome(node: Node): boolean {
+    const then = new Map(states);
+    for (const each of nodes) if (states.get(each.id) === "failed" && isCaught(each)) then.set(each.id, "skipped");
+    pruneStates(nodes, then);
+    return then.get(node.id) === "pending" && releaseLaw(nodes, then).noneToCome(node);
   }
 
   function onFailCatch(): boolean {

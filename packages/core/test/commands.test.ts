@@ -592,6 +592,24 @@ test("a consolidate step that starts over waits for a step before it that runs a
   assert.deepEqual(cannot.atWork, ["fold#1@1"]);
 });
 
+test("a consolidate step that starts over waits for a step that a caught failure lets run, and for no failure beside it", () => {
+  const world = new World({ name: "fold", nodes: [
+    { id: "fan", type: "agent", goal: "do {item}", fanout: { goal: "do {item}", items: ["p", "q"], quorum_mode: "all" } },
+    agent("x", { on_fail: "skip" }), agent("z"), agent("mid", { after: ["x", "z"] }), agent("beside", { on_fail: "skip" }), agent("slow"),
+    agent("fold", { after: ["fan", "mid"], consolidate: { from: "fan", batch: 2 } }),
+  ], result: "fold" });
+  world.end("x#0").end("z#0").end("mid#0", { rules: "count once" }).end("fan#0").end("fan#1").end("fold#1").end("beside#0", "dies");
+  world.amend((graph) => { goalOf(graph, "fold", "another"); }, ["fold"]);
+  assert.deepEqual(world.atWork, ["slow#0", "fold#1@1"], "a failure that no step before it has held it back");
+  world.end("fold#1@1").end("slow#0");
+  world.amend((graph) => { goalOf(graph, "x", "another"); }, ["mid", "fold"]);
+  world.end("x#0@2", "dies");
+  assert.deepEqual([world.state("x"), world.atWork], ["skipped", ["mid#0@2"]]);
+  world.end("mid#0@2", { rules: "count twice" });
+  assert.deepEqual(world.atWork, ["fold#1@2"]);
+  assert.match(world.sent.at(-1)?.text ?? "", /count twice/u, "the batch was asked without what the step before it says");
+});
+
 /** What a fan-out promises, and what becomes of that once it is over. Some of its items have no answer: the quorum or the budget was there first. */
 const ENDED: readonly { readonly what: string; readonly fan: JsonObject; readonly budget?: number; readonly since: (world: World) => void }[] = [
   { what: "a file it left that a later step has moved", fan: { effects: [{ file: "out/parts.md" }] }, since: ({ files }) => { delete files["out/parts.md"]; } },
