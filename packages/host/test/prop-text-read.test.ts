@@ -132,8 +132,8 @@ async function history(r: Rng, home: string, what: string, counts: Counts): Prom
         rounds[prompt.id] = { state: "running", sentAtMs: nowMs, turns: [] };
         working.set(prompt.id, work);
         print(work, { type: "session", id: session });
-        // A prompt that is refused is in no conversation, which only books can say.
-        if (hasBooks && r.chance(0.1)) { print(work, { type: "end", error: "Connection error." }); await over(work, 1); } else rows.push({ role: "user", text });
+        // A prompt that is refused is in no conversation, and its harness has no turn for it.
+        if (r.chance(goesOn.has(prompt.key) && carried.length > 0 ? 0.3 : 0.1)) { print(work, { type: "end", error: "Connection error." }); await over(work, 1); } else rows.push({ role: "user", text });
       };
       /** Starts what the run wants, and lets the time pass that it waits for. */
       const settle = async (): Promise<void> => {

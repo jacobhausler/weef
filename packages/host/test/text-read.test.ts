@@ -348,14 +348,15 @@ test("a text that a refused round carried is unread, though a later round of its
   assert.match(notice, /Text nobody read in a: "still there"/u);
 });
 
-test("a text is read when its round ended with an error of the model and no turn, and a later round of its session answered", async () => {
+test("a text whose prompt was refused is not known to be read without a way to read the books, though a later round of its session answered", async () => {
   const at = oracled({ "a#0": [{ waitsFor: "a", error: "503: overloaded" }, { refused: "503: overloaded" }, {}] }, "support/oracle-no-talk-adapter.ts");
   const run = await at.start([agent("a", { retry: { transient: 2, bounded: 0 } })]);
   await at.running(run, "a");
   assert.equal((await at.steer(run, "a", "check the plan")).delivered, false);
   at.go("a");
   await at.over(run);
-  assert.equal((await at.show(run)).steps.a.unread, undefined);
+  assert.equal(at.lines().some(({ text }) => String(text).includes("check the plan")), false, "no model saw it");
+  assert.deepEqual((await at.show(run)).steps.a.unread, [{ text: "check the plan", fate: "unknown" }]);
 });
 
 test("a text in a prompt that got no reply is unread without a way to read the books, though another item answered", async () => {
