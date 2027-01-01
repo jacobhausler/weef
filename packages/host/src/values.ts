@@ -1,53 +1,8 @@
+import { referKeys } from "@weefco/weef-core";
 import { isObject, type Json } from "./json.ts";
 
-const REF = /\{run\.([^{}]*)\}/gu;
-
-/** The texts of a step that a launch may fill, each changed. In any other place `{run.KEY}` is data, and stays.
- *  `by` patches are texts of the step too; where a patch names no `type`, the step's own is the one it is judged by. */
-function withTexts(step: Json, change: (text: string) => string, patches = false, inherited?: unknown): Json {
-  const some = (holder: Json, keys: readonly string[]): Json =>
-    ({ ...holder, ...Object.fromEntries(keys.flatMap((key) => {
-      const text = holder[key];
-      return typeof text === "string" ? [[key, change(text)]] : [];
-    })) });
-  const each = (list: unknown): unknown => Array.isArray(list) ? list.map((text: unknown) => typeof text === "string" ? change(text) : text) : list;
-  const { type: own, options, wait, fanout, bead_close: close, by } = step;
-  const type = own ?? inherited;
-  return {
-    ...some(step, ["goal", "context", "question", "profile", "repo", "default_option", ...(type === "echo" ? ["output"] : [])]),
-    ...(options === undefined ? {} : { options: each(options) }),
-    ...(isObject(wait) && "until_argv" in wait ? { wait: { ...wait, until_argv: each(wait["until_argv"]) } } : {}),
-    ...(isObject(close) ? { bead_close: some(close, ["store", "id", "actor"]) } : {}),
-    ...(isObject(fanout) ? { fanout: {
-      ...some(fanout, ["goal"]),
-      ...(Array.isArray(fanout["items"]) ? { items: fanout["items"].map((item: unknown) => isObject(item) ? some(item, ["goal"]) : item) } : {}),
-    } } : {}),
-    ...(patches && isObject(by) ? { by: Object.fromEntries(Object.entries(by).map(([slot, cases]) => [slot, isObject(cases)
-      ? Object.fromEntries(Object.entries(cases).map(([name, patch]) => [name, isObject(patch) ? withTexts(patch, change, true, type) : patch]))
-      : cases])) } : {}),
-  };
-}
-
-const stepsOf = ({ nodes }: Json): readonly unknown[] => Array.isArray(nodes) ? nodes : [];
-
-export function keysOf(graph: Json): readonly string[] {
-  const keys = new Set<string>();
-  const look = (text: string): string => {
-    for (const [, key = ""] of text.matchAll(REF)) keys.add(key);
-    return text;
-  };
-  const { defaults } = graph;
-  if (isObject(defaults)) {
-    const context = defaults["context"];
-    if (typeof context === "string") look(context);
-  }
-  for (const step of stepsOf(graph)) if (isObject(step)) withTexts(step, look);
-  return [...keys].sort();
-}
-
-export const filled = (step: Json, values: Json): Json => withTexts(step, (text) => put(text, values), true);
-
-const put = (text: string, values: Json): string => text.replace(REF, (whole, key: string) => Object.hasOwn(values, key) ? String(values[key]) : whole);
+/** The keys of each `{run.KEY}` in a text that a launch may fill. */
+export const keysOf = (graph: Json): readonly string[] => [...referKeys(graph as Parameters<typeof referKeys>[0])].sort();
 
 function ownValues({ params, run_context: contract }: Json): Json {
   if (isObject(params)) {

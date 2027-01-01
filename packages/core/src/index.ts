@@ -12,6 +12,7 @@ export type { RunLaunch, RunRecords, RunResult } from "./engine/run-state.ts";
 export type { ChildDeath } from "./engine/state.ts";
 export { parseGraph } from "./launch.ts";
 export { toGraph } from "./grammar/parse.ts";
+export { referKeys, withValues } from "./grammar/runrefs.ts";
 export { checkPath, hostEnv } from "./launcher-env.ts";
 export { validate } from "./grammar/validate.ts";
 export { localFiles, type RunDir } from "./local-files.ts";
