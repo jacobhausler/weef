@@ -357,35 +357,24 @@ function resolveParams(graph: MutableJsonObject, told: RunContextTold | undefine
   // harness refuses of them is no answer yet.
   const chose = violations.length === 0;
   const settled = kept.filter((n) => Object.keys(obj(n["by"]) ?? {}).every((slot) => Object.hasOwn(eff, slot)));
-  // A null in a case declines a default too, where one that is written in the step itself leaves it.
-  const declined = new Map<JsonValue | undefined, readonly string[]>();
   for (const n of kept) {
     const by = obj(n["by"]);
-    const changed = new Set<string>();
     if (by !== undefined) {
       for (const slot of Object.keys(by).sort()) {
         const cases = obj(by[slot]);
         const patch = cases === undefined ? undefined : obj(cases[eff[slot] ?? ""]);
         // A shallow patch in sorted key order: two slots patching one key resolve as if the later
         // slot wrote last.
-        if (patch !== undefined) for (const k of Object.keys(patch).sort()) {
-          n[k] = patch[k] as JsonValue;
-          changed.add(k);
-        }
+        if (patch !== undefined) for (const k of Object.keys(patch).sort()) n[k] = patch[k] as JsonValue;
       }
     }
-    declined.set(n["id"], [...changed].filter((k) => n[k] === null));
     delete n["where"];
     delete n["by"];
   }
 
   const { params: _contract, ...rest } = graph;
   const concrete: MutableJsonObject = { ...rest, nodes: kept };
-  const baked = (nodes: MutableJsonObject[]): MutableJsonObject => {
-    const done: MutableJsonObject = bakeDefaults({ ...rest, nodes });
-    for (const n of nodesOf(done)) for (const key of declined.get(n["id"]) ?? []) n[key] = null;
-    return done;
-  };
+  const baked = (nodes: MutableJsonObject[]): MutableJsonObject => bakeDefaults({ ...rest, nodes });
 
   // The totality pass asks the owner of the `{run.KEY}` enumeration, over the MATERIALIZED graph: a
   // reference that lived only in an unchosen `by` case counts for nothing — which is the point.
