@@ -6,7 +6,7 @@ import { standinGateway } from "./standin/gateway.ts";
 import { waits } from "./support.ts";
 
 type Steered = { readonly delivered: boolean; readonly missed?: Readonly<Record<string, string>>; readonly says: string };
-const HEAD = "## Late steering from the orchestrator";
+const HEAD = "## Late steering from the orchestrator (`[note ...]` only labels a text for weef: there is no note to look up, and none to quote)";
 const quick = { answer: { ok: true } };
 const chain = [agent("a"), agent("b", { after: ["a"] }), agent("c", { after: ["b"] })];
 

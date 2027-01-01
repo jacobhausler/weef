@@ -220,7 +220,7 @@ test("a step gets every text once: with its first prompt, or in the turn that it
   at.letGo("a");
   assert.equal((await at.ok("wait", run)).status, "done");
   const [b = ""] = at.promptsOf("b#0");
-  assert.match(plain(b), /\n\n## Late steering from the orchestrator\n- \[note 1\] MARK-ONE use the small font\n\n/u);
+  assert.match(plain(b), /\n\n## Late steering from the orchestrator \(`\[note \.\.\.\]` only labels a text for weef: there is no note to look up, and none to quote\)\n- \[note 1\] MARK-ONE use the small font\n\n/u);
   assert.doesNotMatch(at.promptsOf("a#0").join(""), /MARK/u);
   assert.equal((await at.say("steer", run, "b", "too late")).code, 3);
 });
