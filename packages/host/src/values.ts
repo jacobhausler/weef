@@ -2,15 +2,17 @@ import { isObject, type Json } from "./json.ts";
 
 const REF = /\{run\.([^{}]*)\}/gu;
 
-/** The texts of a step that a launch may fill, each changed. In any other place `{run.KEY}` is data, and stays. */
-function withTexts(step: Json, change: (text: string) => string): Json {
+/** The texts of a step that a launch may fill, each changed. In any other place `{run.KEY}` is data, and stays.
+ *  `by` patches are texts of the step too; where a patch names no `type`, the step's own is the one it is judged by. */
+function withTexts(step: Json, change: (text: string) => string, patches = false, inherited?: unknown): Json {
   const some = (holder: Json, keys: readonly string[]): Json =>
     ({ ...holder, ...Object.fromEntries(keys.flatMap((key) => {
       const text = holder[key];
       return typeof text === "string" ? [[key, change(text)]] : [];
     })) });
   const each = (list: unknown): unknown => Array.isArray(list) ? list.map((text: unknown) => typeof text === "string" ? change(text) : text) : list;
-  const { type, options, wait, fanout, bead_close: close } = step;
+  const { type: own, options, wait, fanout, bead_close: close, by } = step;
+  const type = own ?? inherited;
   return {
     ...some(step, ["goal", "context", "question", "profile", "repo", ...(type === "echo" ? ["output"] : [])]),
     ...(options === undefined ? {} : { options: each(options) }),
@@ -20,6 +22,9 @@ function withTexts(step: Json, change: (text: string) => string): Json {
       ...some(fanout, ["goal"]),
       ...(Array.isArray(fanout["items"]) ? { items: fanout["items"].map((item: unknown) => isObject(item) ? some(item, ["goal"]) : item) } : {}),
     } } : {}),
+    ...(patches && isObject(by) ? { by: Object.fromEntries(Object.entries(by).map(([slot, cases]) => [slot, isObject(cases)
+      ? Object.fromEntries(Object.entries(cases).map(([name, patch]) => [name, isObject(patch) ? withTexts(patch, change, true, type) : patch]))
+      : cases])) } : {}),
   };
 }
 
@@ -40,7 +45,7 @@ export function keysOf(graph: Json): readonly string[] {
   return [...keys].sort();
 }
 
-export const filled = (step: Json, values: Json): Json => withTexts(step, (text) => put(text, values));
+export const filled = (step: Json, values: Json): Json => withTexts(step, (text) => put(text, values), true);
 
 const put = (text: string, values: Json): string => text.replace(REF, (whole, key: string) => Object.hasOwn(values, key) ? String(values[key]) : whole);
 

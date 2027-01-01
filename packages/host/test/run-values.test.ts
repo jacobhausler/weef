@@ -348,3 +348,35 @@ test("one refusal names every value a params graph lacks, tunes without a defaul
   assert.equal(single.code, 2, JSON.stringify(single.out));
   assert.match(single.out.refused.error, /colour: required tune is unbound, and it has no default/u);
 });
+
+test("the seeds of an include reach a text that a by case brings in", async () => {
+  const at = atWith();
+  await at.ok("save", "sub-seeded", at.file("sub-seeded.json", {
+    name: "sub-seeded",
+    params: { size: { kind: "tune", domain: ["s", "l"], default: "s" }, colour: { kind: "pin" } },
+    nodes: [
+      { id: "e", type: "echo", output: "plain", by: { size: { s: { output: "colour {run.colour}" } } } },
+      { id: "g", type: "echo", output: "u {run.colour}" },
+    ],
+  }));
+  const around = at.file("around-seeded.json", {
+    name: "around-seeded",
+    params: { size: { kind: "tune", domain: ["s", "l"], default: "s" } },
+    include: [{ as: "sub", use: "sub-seeded", seeds: { colour: "blue" } }],
+    nodes: [{ id: "own", type: "echo", output: "own" }],
+  });
+  const run = String((await at.ok("run", around)).run);
+  const { view } = await at.ok("wait", run, "--detail");
+  assert.equal(stepOf(view, "sub__e")?.["output"], "colour blue");
+  assert.equal(stepOf(view, "sub__g")?.["output"], "u blue");
+  // A pin of the graph around that only served that text is then refused as never referenced.
+  const pinned = at.file("pinned-seeded.json", {
+    name: "pinned-seeded",
+    params: { size: { kind: "tune", domain: ["s", "l"], default: "s" }, colour: { kind: "pin" } },
+    include: [{ as: "sub", use: "sub-seeded", seeds: { colour: "blue" } }],
+    nodes: [{ id: "own", type: "echo", output: "own" }],
+  });
+  const unused = await at.weef("run", pinned, "--values", '{"colour":"red"}', "--dry-run");
+  assert.equal(unused.code, 2, JSON.stringify(unused.out));
+  assert.match(unused.out.refused.error, /declared slot\(s\) \['colour'\] never referenced/u);
+});
