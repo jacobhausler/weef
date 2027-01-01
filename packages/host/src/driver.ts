@@ -21,7 +21,7 @@ import { Refused } from "./refused.ts";
 import { agentOf, endAll, roundsIn, stepOf } from "./rounds.ts";
 import { dirOf, newestRuns } from "./runs.ts";
 import { seatOf, seatsOf } from "./seats.ts";
-import { withTexts } from "./steer.ts";
+import { carriesTask, withTexts } from "./steer.ts";
 import { isDriven, openStore, takeDuty, type Store } from "./store.ts";
 import { tellerOf } from "./tell.ts";
 
@@ -68,7 +68,7 @@ export const harnessFor = (id: string, dir: string, store: Store): Effect.Effect
     const out = withTexts(prompt, store, rounds.isNew(prompt));
     const nodes: unknown = loadRun()?.launch.graph["nodes"];
     const step = Array.isArray(nodes) ? nodes.filter(isObject).find((node) => node["id"] === stepOf(key)) : undefined;
-    const rules = text !== launch.prompt || step === undefined ? [] : adapter.rules?.(agentOf(key, launch), step) ?? [];
+    const rules = step === undefined || !carriesTask(text, launch.prompt) ? [] : adapter.rules?.(agentOf(key, launch), step) ?? [];
     return rules.length === 0 ? out : { ...out, text: [...rules, out.text].join("\n\n") };
   };
   /** The names of the variables that the command of a step is allowed. The doors have seen to it: a run whose document came another way has none. */
@@ -87,6 +87,7 @@ export const harnessFor = (id: string, dir: string, store: Store): Effect.Effect
     },
     save: (run) => { ender?.storing(run, rounds.hasEnded); store.save(run); },
     send: async (prompt) => { await ender?.ready(prompt.key); return rounds.send(outgoing(prompt)); },
+    resumes: (key) => rounds.resumes(key),
     ...(adapter.unkept === undefined ? {} : { unkept: adapter.unkept(seen) }),
     // What a dead driver has left of its commands is of no use: one that is still wanted is run again from its start.
     rejoin: async () => { await Effect.runPromise(endLeft(realpathSync(dir))); return rounds.rejoin(); },

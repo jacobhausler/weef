@@ -179,6 +179,7 @@ for (let turn = 0; turn < maxTurns; turn += 1) {
     say({ type: "result", text: `${String(entry.stderr ?? "")}\n`, answered: false });
     // Its death is a call too, and a harness at its limit asks for no reply to that one.
     if (turn + 1 === maxTurns) break;
+    if (entry.complaint !== undefined) writeSync(2, `${String(entry.complaint)}\n`);
     process.exit(typeof entry.exit === "number" ? entry.exit : 1);
   }
   const ran = spawnSync(SHELL, ["-c", message.command], { encoding: "utf8" });

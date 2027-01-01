@@ -69,6 +69,7 @@ These are optional:
 | `rejoin()` | your agents outlive the process that started them. Without it, core asks each again, up to the run's restart limit |
 | `commands(take)` | the owner may answer, stop, kill, retry or amend while the run is driven |
 | `seats(wanted)` | runs share fewer agents than they could use |
+| `resumes(key)` | your harness knows whether a prompt goes on in an earlier session when the conversation has no assistant turn, or starts a new one though it has; left out, core reads the turns |
 | `unkept` | you serve the graph keys `repo` or `bead_close` |
 | `now`, `files` | your clock or run folder is not this machine's |
 

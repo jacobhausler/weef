@@ -1,0 +1,19 @@
+{
+ "events_order": [],
+ "nodes": {
+  "a": {
+   "error": "timeout after 2s (declared 2s, died at effective 2s)",
+   "error_class": "timeout",
+   "status": "failed",
+   "type": "agent"
+  }
+ },
+ "result": {
+  "node": "a",
+  "output": null,
+  "status": "failed"
+ },
+ "runner_exit": "blocked by failed a",
+ "skipped": [],
+ "verdict": "failed"
+}

@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, utimesSync,
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
 import type { Prompt } from "@weefco/weef-core";
 import type { Adapter } from "../src/adapter.ts";
 import { roundsIn } from "../src/rounds.ts";
@@ -83,6 +84,22 @@ test("a prompt that a driver before this one never got out is told as it goes ou
   assert.deepEqual([rounds.rejoin(), rounds.isNew(prompt(home))], [{}, true]);
   const running = rounds.send({ ...prompt(home), text: "with a word more" });
   assert.partialDeepStrictEqual(await running.said(), [{ role: "user", parts: [{ text: "with a word more" }] }]);
+  await running.end();
+});
+
+test("an agent's prompt goes on in a session only once a round has a reply in it", async () => {
+  const home = mkdtempSync(join(tmpdir(), "weef-rounds-"));
+  const script = join(home, "script.json");
+  writeFileSync(script, JSON.stringify({ "a#0": { waitsFor: "go", says: { ok: true } } }));
+  const rounds = roundsIn(join(home, "rounds"), standin, [], () => ({ ...bareEnv(), WEEF_STANDIN: script }));
+  const first = prompt(home);
+  assert.deepEqual([rounds.resumes(first.key), rounds.isNew(first)], [false, true]);
+  const running = rounds.send(first);
+  await sleep(100);
+  assert.equal(rounds.resumes(first.key), false, "a named session without a reply is not taken up");
+  writeFileSync(join(home, "go.go"), "");
+  await running.ended;
+  assert.deepEqual([rounds.resumes(first.key), rounds.isNew({ ...prompt(home), id: "a#0/2" })], [true, false]);
   await running.end();
 });
 

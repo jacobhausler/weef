@@ -197,7 +197,11 @@ function said({ entry, sentMs, endsMs }: Speech, nowMs: number): readonly Turn[]
   const inputTokens = entry.spend_tokens ?? 0;
   if (entry.error !== undefined) return [{ role: "assistant", parts: [], answered: false, inputTokens }];
   // A silent child still reached its model, so its death is not one to ask again for free.
-  return [{ role: "assistant", parts: text === undefined ? [] : [{ kind: "text", text }], answered: true, inputTokens }];
+  const parts = [
+    ...(entry.tool === undefined ? [] : [{ kind: "toolCall" as const }]),
+    ...(text === undefined ? [] : [{ kind: "text" as const, text }]),
+  ];
+  return [{ role: "assistant", parts, answered: true, inputTokens }];
 }
 
 /** The child's death: its exit, over the merged capture it is typed from, the reply first and `stderr` last. */

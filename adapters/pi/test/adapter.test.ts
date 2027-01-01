@@ -131,6 +131,23 @@ test("a reply that was cut off at the output limit says so, and how many tokens 
   assert.deepEqual(heard.turns.map((turn) => turn.answered), [true]);
 });
 
+test("an aborted message_end with empty content is no reply, so an interruption sends the first prompt again", () => {
+  const message = { role: "assistant", content: [], stopReason: "aborted", errorMessage: "aborted", provider: "synthetic", model: "m", usage: {} };
+  const stdout = [JSON.stringify({ type: "session", id: "session-0001" }), JSON.stringify({ type: "message_end", message }), JSON.stringify({ type: "agent_settled" })].join("\n");
+  const heard = adapter.hear({ stdout, stderr: "" });
+  assert.deepEqual(heard.turns.map((turn) => [turn.role, turn.answered, turn.parts.length]), [["assistant", false, 0]]);
+  const runDir = mkdtempSync(join(tmpdir(), "weef-placeholder-"));
+  const host = () => ({ nowMs: 1000, draw: () => 0, files: localFiles(runDir) });
+  const door = open({ name: "placeholder", nodes: [{ id: "a", type: "agent", goal: "answer", timeout: 10 }] }, { env: hostEnv(), runDir, model: { provider: "pi", modelId: "m" } }, { ...host(), nowMs: 0 });
+  assert.ok("run" in door, "the door refused the graph");
+  const first = want(door.run).prompts[0];
+  assert.ok(first !== undefined);
+  const died = { state: "ended" as const, endedAtMs: 1000, turns: [{ role: "user" as const, parts: [{ kind: "text" as const, text: first.text }], answered: true, inputTokens: 0 }, ...heard.turns], death: { kind: "interrupted" as const, detail: "killed" } };
+  const secondRun = next(door.run, { rounds: { [first.id]: died } }, host());
+  const second = want(secondRun).prompts[0];
+  assert.equal(second?.text, first.text, "the empty unanswered placeholder gets the first prompt again");
+});
+
 test("what the call that made a summary used counts for the tokens of the round, and not for its input", () => {
   const heard = adapter.hear({ stdout: text("pi-full"), stderr: "" });
   const replies = heard.turns.filter((turn) => turn.role === "assistant");
