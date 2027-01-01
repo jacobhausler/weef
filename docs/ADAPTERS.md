@@ -51,8 +51,8 @@ A round that is `complete` has to have a session, because a correction does not 
 | `end`, or the exit code without one | Error class | No reply yet | After a tool call | After words only |
 |---|---|---|---|---|
 | `complete`, or exit 0 | none | read as the answer. If that is not valid, one correction | the same | the same |
-| `model-error`, `cause` 408, 409, 425, 429, 500, 502, 503, 504 or `connection` | `transport` | free retry | paid retry | fails |
-| `model-error`, any other status, such as 403 or 529 | `unknown` | free retry | fails | fails |
+| `model-error`, `cause` 408, 409, 425, 429, 500, 502, 503, 504, 529 or `connection` | `transport` | free retry | paid retry | fails |
+| `model-error`, any other status, such as 403 | `unknown` | free retry | fails | fails |
 | `model-error`, `cause` 400 | `provider_400` | fails | fails | fails |
 | `model-error`, `cause` 404 | `unresolved_model` | fails | fails | fails |
 | `model-error`, `cause` `quota` | `quota_exhausted` | fails | fails | fails |

@@ -82,7 +82,7 @@ const RECORDED: readonly Recorded[] = [
     name: "overloaded",
     stdout: text("overloaded.jsonl"),
     session: "4215664a-94c6-465a-8d3e-2324e0f7b7bf",
-    end: { kind: "model-error", cause: 503 },
+    end: { kind: "model-error", cause: 529 },
     replies: 0,
     results: 0,
   },

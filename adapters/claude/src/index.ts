@@ -97,10 +97,8 @@ function endOf(result: Readonly<Record<string, unknown>>): Heard["end"] {
   return { kind: "model-error", detail, ...(cause === undefined ? {} : { cause }) };
 }
 
-/** What stood in the way of the request, in the words that core knows: it asks again after a 503 and a lost connection. */
+/** What stood in the way of the request, in the words that core knows. */
 function causeOf({ api_error_status: status, api_error: kind }: Readonly<Record<string, unknown>>): number | "connection" | undefined {
-  // Anthropic's own status for a server that has too much to do.
-  if (status === 529) return 503;
   if (typeof status === "number") return status;
   return kind === "connection_failed" ? "connection" : undefined;
 }
