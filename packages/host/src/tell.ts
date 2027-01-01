@@ -34,9 +34,9 @@ const promptId = (id: string, notices: readonly Notice[]): string => `weef-${cre
 /** The telling ends with the scope. */
 export const tellerOf = (id: string, dir: string, store: Store): Effect.Effect<Teller, never, Scope.Scope> => Effect.gen(function* () {
   const { owner, chat } = store.about;
-  const adapter = (yield* Effect.orElseSucceed(harnessOf(store.about.harness), () => undefined))?.adapter;
   const way = owner === undefined ? undefined : yield* wayTo(owner);
   if (way === undefined) return { saved: (run) => { leaveMark(run, store); }, through: () => Effect.void };
+  const adapter = (yield* Effect.orElseSucceed(harnessOf(store.about.harness), () => undefined))?.adapter;
   const { talk } = way;
   const to = { ...way.to, ...(chat === undefined ? {} : { chat }) };
   let run: Run | undefined;
