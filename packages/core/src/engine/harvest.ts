@@ -10,7 +10,7 @@ import type { CancelConversation } from "./fanout.ts";
 export type Files = {
   /** The bytes of a regular file inside the run dir; a path that leaves it, also through a link, holds nothing. */
   readonly read: (path: string) => Buffer | undefined;
-  /** How many regular files a work dir holds, at any depth. */
+  /** How many regular files a work dir holds, at any depth, and no link followed. */
   readonly count: (workDir: string) => number;
   /** The `answer.json` a child left in its work dir and when it was last written. Never through a link, and
    *  never more than `HARVEST_SCAN_MAX_BYTES`. */

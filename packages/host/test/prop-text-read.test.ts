@@ -76,6 +76,7 @@ async function history(r: Rng, home: string, what: string, counts: Counts): Prom
     const store = yield* openStore(dir);
     yield* Effect.promise(async () => {
       const harness = roundsIn(join(dir, "rounds"), adapter, [], () => ({}));
+      const machine = () => ({ ...host(), resumes: harness.resumes });
       const rounds: Record<string, Round> = {};
       const working = new Map<string, Work>();
       const talks = new Map<string, Row[]>();
@@ -137,7 +138,7 @@ async function history(r: Rng, home: string, what: string, counts: Counts): Prom
       /** Starts what the run wants, and lets the time pass that it waits for. */
       const settle = async (): Promise<void> => {
         for (let wakes = 0; wakes < 60; wakes += 1) {
-          run = next(run, { rounds }, host());
+          run = next(run, { rounds }, machine());
           const { prompts, wakeAtMs } = want(run);
           for (const id of working.keys()) if (!prompts.some((one) => one.id === id)) working.delete(id);
           const fresh = prompts.filter(({ id }) => rounds[id] === undefined);
@@ -173,7 +174,7 @@ async function history(r: Rng, home: string, what: string, counts: Counts): Prom
         }
       };
       const told = (command: Record<string, unknown>): void => {
-        run = tell(run, [{ id: `c${String(Object.keys(run.receipts ?? {}).length)}`, ...command } as Command], { rounds }, host());
+        run = tell(run, [{ id: `c${String(Object.keys(run.receipts ?? {}).length)}`, ...command } as Command], { rounds }, machine());
       };
       const amend = (): void => {
         const graph = structuredClone(run.launch.graph) as unknown as { nodes: [{ goal: string }, object, { fanout: { items: readonly string[] } }] };

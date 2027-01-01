@@ -45,25 +45,45 @@ function turnLimitRun(schema: boolean) {
   return { first, second, died, secondRun, at, keep };
 }
 
-test("after a turn limit the re-drive says how many turns are left and asks for the answer, not the task again", () => {
+test("after a turn limit the re-drive names the limit, tells it to finish with what it has, and carries the whole task", () => {
   const { first, second } = turnLimitRun(true);
   const text = second.text;
-  assert.notEqual(text, first.text, "the task went out again");
-  assert.ok(!text.includes(GOAL), text);
-  for (const said of ["limit of 2 turns", "as many again", "Do not start over", "Finish with what you have", "give your answer", "## Required answer shape"]) {
+  assert.notEqual(text, first.text, "the task went out alone");
+  for (const said of ["limit after 2 turns; you have as many again", "finish with what you have", "give your answer", "Do not start over", "## Required answer shape"]) {
     assert.ok(text.includes(said), `${JSON.stringify(said)} is missing: ${text}`);
   }
+  assert.ok(text.startsWith("The last round ended early: turn limit after 2 turns"), text);
+  assert.ok(text.includes(`You have ${String(second.launch.wallS)}s again.`), text);
   assert.ok(text.includes(`\`\`\`json\n{"properties":{"ok":{"type":"boolean"}},"required":["ok"],"type":"object"}\n\`\`\``), text);
+  assert.equal(text.split("## Required answer shape").length - 1, 1, `the shape is named once: ${text}`);
+  assert.ok(text.endsWith(`\n\n${first.text}`), text);
   assert.deepEqual(second.launch, first.launch, "the launch is the same");
 });
 
-test("the short prompt goes out without a shape when the step has no schema", () => {
+test("the re-drive of a step with no schema names the limit without a shape", () => {
   const { second } = turnLimitRun(false);
-  assert.ok(second.text.includes("limit of 2 turns"), second.text);
+  assert.ok(second.text.includes("limit after 2 turns"), second.text);
   assert.ok(!second.text.includes("## Required answer shape"), second.text);
 });
 
-test("an answer to the short prompt ends the run done", () => {
+test("a saved wait whose note is not one of ours sends it as it was written", () => {
+  const { run: start, at, keep } = opened({ nodes: [{ id: "a", type: "agent", goal: GOAL, max_turns: 2, schema: SCHEMA }] });
+  const first = ask(start);
+  const died: Round = { state: "ended", turns: [userTurn(first.text), toolTurn, toolTurn], endedAtMs: 1000, death: { kind: "turn-limit", turns: 2 } };
+  const afterDeath = next(start, { rounds: { [first.id]: died } }, at(1000));
+  const wake = want(afterDeath).wakeAtMs ?? assert.fail("the re-drive has a wait");
+  const note = "You have reached your limit of 2 turns. You have as many again. Do not start over. "
+    + "Finish with what you have and give your answer.";
+  const child = afterDeath.children["a#0"];
+  assert.ok(child?.kind === "agent" && child.agent.waiting === "backoff", "the re-drive waits");
+  if (child?.kind !== "agent" || child.agent.waiting !== "backoff") return;
+  const older = { ...afterDeath, children: { ...afterDeath.children, "a#0": { ...child, agent: { ...child.agent, note } } } };
+  keep(wake);
+  const second = ask(next(older, { rounds: { [first.id]: died } }, at(wake)));
+  assert.equal(second.text, note, "a stored note that is not ours goes out unchanged");
+});
+
+test("an answer to the re-drive ends the run done", () => {
   const { first, second, died, secondRun, at } = turnLimitRun(true);
   const answered = next(secondRun, {
     rounds: {
@@ -76,7 +96,7 @@ test("an answer to the short prompt ends the run done", () => {
   assert.deepEqual((records as unknown as Record<string, JsonObject>)["a"]?.["output"], { ok: true });
 });
 
-test("a turn limit with no assistant turn never gets the short text: with no tool progress there is no re-drive", () => {
+test("a turn limit with no assistant turn never gets a note: with no tool progress there is no re-drive", () => {
   const { run: start, at, keep } = opened({ nodes: [{ id: "a", type: "agent", goal: GOAL, max_turns: 2 }] });
   const first = ask(start);
   // A harness that keeps no session until the first reply: the capped process printed nothing usable.
@@ -88,16 +108,17 @@ test("a turn limit with no assistant turn never gets the short text: with no too
   keep(1000);
 });
 
-test("the saved-graph turn limit warning says the agent is told the limit is reached, not handed the task again", () => {
+test("the saved-graph turn limit warning says the agent is told the limit is reached, and its task follows the note", () => {
   const said = turnLimitWarning({ nodes: [{ id: "a", type: "agent", max_turns: 5 }] }) ?? "";
   assert.match(said, /^max_turns: set on a\. /u);
   assert.ok(said.includes("reached its limit"), said);
   assert.ok(said.includes("as many turns again"), said);
+  assert.ok(said.includes("its task follows the note"), said);
   assert.ok(said.includes("cap_exhausted"), said);
   assert.ok(!said.includes("same prompt again"), said);
 });
 
-test("after a time limit the re-drive still sends the whole prompt", () => {
+test("after a time limit the re-drive names the end, its time and where to go on", () => {
   const { run: start, at, keep } = opened({ nodes: [{ id: "a", type: "agent", goal: GOAL, timeout: 5 }] });
   const first = ask(start);
   const running: Round = { state: "running", turns: [userTurn(first.text), toolTurn] };
@@ -108,5 +129,13 @@ test("after a time limit the re-drive still sends the whole prompt", () => {
   assert.ok(wake !== undefined, "the re-drive has a wait");
   keep(wake);
   const second = ask(next(walled, { rounds: { [first.id]: running } }, at(wake)));
-  assert.equal(second.text, first.text);
+  assert.notEqual(second.text, first.text);
+  for (const said of [
+    "The last round ended early: timeout after 5s.",
+    "You have 5s again.",
+    "Do not start over: continue from where you were.",
+  ]) {
+    assert.ok(second.text.includes(said), `${JSON.stringify(said)} is missing: ${second.text}`);
+  }
+  assert.ok(second.text.endsWith(`\n\n${first.text}`), second.text);
 });

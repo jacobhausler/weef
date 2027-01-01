@@ -52,6 +52,22 @@ test("a link inside the run dir, and a run dir reached through a link, still rea
   assert.equal(localFiles(alias).read("work/n1/link.txt")?.toString("utf8"), "real bytes\n");
 });
 
+test("a work dir's count is the regular files in it at any depth, and no link is followed", () => {
+  const runDir = tree("count");
+  const work = join(runDir, "work", "n1");
+  mkdirSync(join(work, "sub", "deeper"), { recursive: true });
+  writeFileSync(join(work, "a.txt"), "a\n", "utf8");
+  writeFileSync(join(work, "sub", "b.txt"), "b\n", "utf8");
+  writeFileSync(join(work, "sub", "deeper", "c.txt"), "c\n", "utf8");
+  const elsewhere = join(BASE, "counted-elsewhere");
+  mkdirSync(elsewhere, { recursive: true });
+  writeFileSync(join(elsewhere, "x.txt"), "x\n", "utf8");
+  writeFileSync(join(elsewhere, "y.txt"), "y\n", "utf8");
+  symlinkSync(elsewhere, join(work, "link-dir"));
+  symlinkSync(join(elsewhere, "x.txt"), join(work, "link-file.txt"));
+  assert.equal(localFiles(runDir).count(work), 3, "three files of its own, and nothing through a link");
+});
+
 test("a link out of the run dir reads nothing, and the outside bytes are nowhere", () => {
   const runDir = tree("escape");
   symlinkSync(OUTSIDE, join(runDir, "work", "n1", "peek"));
