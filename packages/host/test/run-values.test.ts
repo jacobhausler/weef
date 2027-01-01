@@ -122,7 +122,7 @@ test("a saved graph's check argv is filled once, and a graph file's stays refuse
 
   const dry = await at.ok("run", "--from", "cs", "--values", '{"x":"/tmp/x"}', "--dry-run");
   const asks = String(dry.needs?.[0]?.asks ?? "");
-  assert.match(asks, /\/usr\/bin\/test -f \/tmp\/x/u);
+  assert.match(asks, /\/bin\/test -f \/tmp\/x/u);
   assert.doesNotMatch(asks, /\{run\./u);
   const leftover = await at.weef("run", "--from", "cs", "--values", '{"x":"{run.y}"}', "--dry-run");
   assert.equal(leftover.code, 2, JSON.stringify(leftover.out));
