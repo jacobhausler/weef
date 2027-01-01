@@ -70,14 +70,14 @@ export function filledEntries(node: Dict, every = false): readonly OperativeEntr
 
 /** Render every operative text a launch fills, in the enumeration's order, copy-on-write. Every launch fills the
  *  `render` places; with `every` it also fills the `literal` and `argv` places, which only a saved graph has filled.
- *  `renderText` is handed the text and whether the place is fan-out territory: under `fanout`, or the node's own
- *  `goal` when it carries one, which the runner re-interpolates per item exactly like `fanout.goal`. A throw
- *  propagates out of a partial copy. */
+ *  `renderText` is handed the text, whether the place is fan-out territory: under `fanout`, or the node's own
+ *  `goal` when it carries one, which the runner re-interpolates per item exactly like `fanout.goal`, and its `field`.
+ *  A throw propagates out of a partial copy. */
 export function renderOperative(
-  node: Dict, renderText: (text: string, fanout: boolean) => string, every = false,
+  node: Dict, renderText: (text: string, fanout: boolean, field: string) => string, every = false,
 ): Dict {
   const hasFanout = obj(node["fanout"]) !== undefined;
-  return rewritten(node, filledEntries(node, every), ({ field, text }) => renderText(text, field.startsWith("fanout.") || (field === "goal" && hasFanout)));
+  return rewritten(node, filledEntries(node, every), ({ field, text }) => renderText(text, field.startsWith("fanout.") || (field === "goal" && hasFanout), field));
 }
 
 /** The node with `values` written into its texts, and into those of its `by` cases, wherever any launch would fill one; a

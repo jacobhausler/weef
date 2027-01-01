@@ -4,9 +4,10 @@ import type { ValidateEnv } from "./env.ts";
 import type { GraphError } from "./errors.ts";
 import { afterIds, type LaneWalls } from "./graph-walk.ts";
 import { readRef, ambiguousRefMsg } from "./refs.ts";
+import { operativeEntries } from "./runrefs.ts";
 import { JOIN_WAITS, ON_SKIP, WAIT_KEYS, WAIT_TIMEOUT_DEFAULT_S, type NodeId } from "./types.ts";
 import { parseWhen, whenRefs } from "./when.ts";
-import { blank, declaredNonNull, hasKey, isArr, isNum, isStr, jsonList, nodeId, obj, stringWhenPresent, truthy, wrongKey } from "./wire.ts";
+import { blank, declaredNonNull, hasKey, isArr, isNum, isStr, jsonList, nodeId, obj, stringWhenPresent, truthy, wrongKey, type Dict } from "./wire.ts";
 
 // `declaredNonNull()` needs a non-null value (`when: null` is no predicate); `hasKey()` is the key
 // alone (`after_partial: null` is a defect).
@@ -25,8 +26,8 @@ export type NodeCtx = {
   readonly nodes: ReadonlyMap<string, Raw>;
   readonly walls: LaneWalls;
   readonly env: ValidateEnv;
-  /** Whether the launch has still to write a value into this text of the step: what it says is not known yet. */
-  readonly waits: (step: string, text: string) => boolean;
+  /** Whether a launch has still to write a value into this place of the step: what its text says is not known yet. */
+  readonly waits: (step: string, field: string, text: string) => boolean;
   /** Told of each file a gate's check names by a bare name, as the check is judged. */
   readonly judged: (program: GateProgram) => void;
 };
@@ -171,7 +172,7 @@ export function gateErrors(id: string, node: Raw, ctx: NodeCtx): GraphError[] {
     const opt = declaredNonNull(node, "default_option");
     if (opt !== undefined) {
       if (!isStr(opt) || blank(opt)) out.push(row(id, "default_option", "default_option must be a non-empty string"));
-      else if (!isArr(opts) || (!opts.includes(opt) && ![opt, ...opts].some((text) => isStr(text) && ctx.waits(id, text))))
+      else if (!isArr(opts) || (!opts.includes(opt) && !operativeEntries(node as Dict).some(({ role, field, text }) => role === "literal" && ctx.waits(id, field, text))))
         out.push(row(id, "default_option", `default_option ${show(opt)} must be one of the gate's options`));
       if (wait !== undefined)
         out.push(row(id, "default_option", "default_option applies to human gates, not machine wait-gates"));

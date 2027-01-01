@@ -172,6 +172,27 @@ test("a saved graph with its values and the same graph written out by hand are a
   assert.ok(accepted * 2 > CASES, `only ${String(accepted)} of ${String(CASES)} generated graphs were accepted, so the equality is mostly about refusals`);
 });
 
+test("a check of a saved graph that nobody gave values to calls good what a launch takes, also where a default holds the `{run.KEY}` of a key without a value", () => {
+  let brought = 0;
+  for (let at = 0; at < CASES; at += 1) {
+    const seed = (SEED + at * 7919) >>> 0;
+    const r = rng((seed ^ 0x2c1b_3c6d) >>> 0);
+    const plain = makeCase(seed, at);
+    const { graph, values } = at % 4 === 1 ? chosen(plain, r) : plain;
+    const keys = Object.keys(values);
+    const defaults = Object.fromEntries(keys.filter(() => r.chance(0.15)).map((key) => [key, r.pick([`{run.${r.pick(keys)}}/report.md`, `{run.${r.pick(keys)}}`, "plain"])]));
+    const open = keys.filter((key) => !Object.hasOwn(defaults, key));
+    const params = graph["params"] as JsonObject | undefined;
+    const contract = params === undefined ? { run_context: { required: open, defaults } }
+      : { params: { ...params, ...Object.fromEntries(Object.entries(defaults).map(([key, text]) => [key, { kind: "tune", domain: [text], default: text }])) } };
+    const checked = launched({ ...graph, ...contract }, { runContext: { ...Object.fromEntries(open.map((key) => [key, key])), ...(params === undefined ? {} : { nobody: "nobody" }) }, everyText: true, guessedKeys: [...open, "nobody"] });
+    const given = launched({ ...graph, ...contract }, { runContext: Object.fromEntries(open.map((key) => [key, values[key] === "no id" ? "b-1" : values[key]])), everyText: true });
+    assert.equal(checked.startsWith("refused"), given.startsWith("refused"), `case ${String(at)}: the check says ${checked}\nand a launch with every value ${given}`);
+    if (/^refused (?:unbound_run_ref|graph_invalid: .*(?:bead_close\.\w+ references|default_option))/u.test(given)) brought += 1;
+  }
+  assert.ok(brought * 12 > CASES, `a default brought a reference where none may stand in only ${String(brought)} of ${String(CASES)} graphs`);
+});
+
 test("a saved graph is filled after where and by chose the steps and their texts", () => {
   const painted = {
     name: "painted",

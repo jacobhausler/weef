@@ -2,6 +2,7 @@
 // gate options and check argv are filled there; a graph file keeps them as written; and a check that `where` drops
 // warns of nothing. `validate --from` and `library --check` ask the same function and say the same.
 import assert from "node:assert/strict";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { agent, box, until } from "./support/box.ts";
@@ -609,4 +610,46 @@ test("a `when` that compares with a `{run.KEY}` is warned of wherever the graph 
   await at.ok("release", run, "ask", "ship 9");
   const { view } = await at.ok("wait", run, "--detail");
   assert.equal(stepOf(view, "go")?.["state"], "done", JSON.stringify(view));
+});
+
+test("a default that holds the `{run.KEY}` of a key without a value is refused where none may stand, by a check as by the start", async () => {
+  const at = box({ "*": { says: { ok: true } } }, { harnesses: { values: { module: join(import.meta.dirname, "support/values-adapter.ts") } } });
+  const contract = { run_context: { required: ["dir"], defaults: { report: "{run.dir}/report.md" } } };
+  const wait = (...argv: readonly string[]): object => ({ every_s: 1, timeout_s: 9, until_argv: argv });
+  const gate = (fields: object): object => ({ id: "g", type: "gate", ...fields });
+  const writes = (more: object = {}): object => agent("w", { goal: "write into {run.dir}", ...more });
+  const dir = '{"dir":"/tmp/d"}';
+  const verbs = (name: string): readonly (readonly string[])[] => [["validate", "--from", name], ["run", "--from", name, "--values", dir, "--dry-run"]];
+  mkdirSync(join(at.home, "library"), { recursive: true });
+  for (const [name, nodes, better, says] of [
+    ["argument", [writes(), gate({ wait: wait("/bin/ls", "-d", "{run.report}") })], "/tmp/r", /node 'g' wait\.until_argv\[2\] still references \{run\.dir\}/u],
+    ["beside", [writes(), gate({ wait: wait("/bin/ls", "{run.dir}/report.md", "{run.report}") })], "/tmp/r", /node 'g' wait\.until_argv\[2\] still references \{run\.dir\}/u],
+    ["program", [writes(), gate({ wait: wait("{run.report}") })], "/bin/ls", /node 'g' wait\.until_argv\[0\] still references \{run\.dir\}/u],
+    ["profile", [writes({ profile: "{run.report}" })], "reviewer", /profile '\{run\.dir\}\/report\.md' cannot be used/u],
+    ["close", [writes({ bead_close: { store: "/s", id: "{run.report}" } })], "b-1", /bead_close\.id references \{run\.dir\}/u],
+    ["option", [writes(), gate({ question: "Go?", options: ["yes", "no"], default_option: "{run.report}", hold_timeout: 9 })], "yes", /default_option "\{run\.dir\}\/report\.md" must be one of the gate's options/u],
+  ] as const) {
+    const graph = { name, ...contract, nodes };
+    const saved = await at.weef("save", name, at.file(`${name}.json`, graph));
+    // A graph that is valid and that no launch takes as it is stands in the library, with the reason.
+    if (saved.code === 0) assert.match(saved.out.warnings[0], new RegExp(`^a launch of it is refused here: .*${says.source}`, "u"), name);
+    else {
+      assert.match(saved.out.refused.error, says, name);
+      writeFileSync(join(at.home, "library", `${name}.json`), JSON.stringify(graph));
+    }
+    assert.equal(saved.code === 0, ["argument", "beside", "program"].includes(name), name);
+    for (const args of verbs(name)) {
+      const { code, out } = await at.weef(...args);
+      assert.equal(code, 2, `${args.join(" ")}: ${JSON.stringify(out)}`);
+      assert.match(out.refused.error, says, args.join(" "));
+    }
+    const { check } = await at.ok("library", name, "--check");
+    assert.equal(check.ok, false, name);
+    assert.match(check.error, says, name);
+    await at.ok("run", "--from", name, "--values", JSON.stringify({ dir: "/tmp/d", report: better }), "--dry-run");
+  }
+
+  // Where the same text only waits for its value, and in a goal, which may say anything, a check has nothing against it.
+  await at.ok("save", "waits", at.file("waits.json", { name: "waits", ...contract, nodes: [writes({ context: "{run.report}" }), gate({ wait: wait("/bin/ls", "{run.dir}/report.md") })] }));
+  for (const args of verbs("waits")) assert.deepEqual((await at.ok(...args)).warnings, []);
 });

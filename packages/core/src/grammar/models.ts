@@ -1,18 +1,19 @@
 import { ROUTE_VERIFIED_KEY, type JsonValue } from "./types.ts";
 import { isJsonObject, pyList, pyRepr, pyStr } from "../json.ts";
+import type { NodeCtx } from "./edges.ts";
 import { aliasTarget, seatProvider, type ModelCatalog, type ValidateEnv } from "./env.ts";
 import type { GraphError, ResolvedRoutes, Route } from "./errors.ts";
 import { arr, isStr, nodeId, obj, strOrEmpty, truthy } from "./wire.ts";
 import type { Dict } from "./wire.ts";
 
 /** A step may name a profile that the host has, and a host that serves none refuses it whatever it names. */
-export function profileErrors(baked: Dict, { serves }: ValidateEnv, waits: (text: string) => boolean): GraphError[] {
+export function profileErrors(baked: Dict, { serves }: ValidateEnv, waits: NodeCtx["waits"]): GraphError[] {
   const names = serves?.profile;
   const why = names === undefined ? "weef has no profiles" : `this host has ${pyList([...names].sort())}`;
   return arr(baked["nodes"]).flatMap((n) =>
     !isJsonObject(n) || !("profile" in n) || n["type"] !== "agent"
       || names?.includes(String(n["profile"])) === true
-      || (names !== undefined && names.length > 0 && isStr(n["profile"]) && waits(n["profile"])) ? [] : [{
+      || (names !== undefined && names.length > 0 && isStr(n["profile"]) && waits(String(n["id"]), "profile", n["profile"])) ? [] : [{
       node: isStr(n["id"]) ? nodeId(n["id"]) : null,
       field: "profile",
       msg: `profile ${pyRepr(n["profile"])} cannot be used: ${why}`,

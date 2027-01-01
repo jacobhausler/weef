@@ -30,9 +30,9 @@ const NOT_IN_ONE_CALL: readonly (readonly [key: string, why: string])[] = [
 /** For how many different unknown names in `after` the nearest steps are looked for. */
 const HINTS = 10;
 
-/** What a launch asks again of a `bead_close` once the fill is behind it, where a `{run.KEY}` that still stands was given no value:
- *  `filled` says of which texts. In the grammar each waits for one. */
-export function beadCloseErrors(n: Dict, filled: (text: string) => boolean = () => false): GraphError[] {
+/** What a launch asks again of a `bead_close` once the fill is behind it, where a `{run.KEY}` that no longer `waits` was given no value.
+ *  In the grammar each waits for one. */
+export function beadCloseErrors(n: Dict, waits: NodeCtx["waits"] = () => true): GraphError[] {
   if (!("bead_close" in n)) return [];
   const bc = n["bead_close"];
   const errs: GraphError[] = [];
@@ -52,7 +52,7 @@ export function beadCloseErrors(n: Dict, filled: (text: string) => boolean = () 
   }
   for (const f of ["store", "id", "actor"] as const) {
     const text = bc[f];
-    const key = isStr(text) && filled(text) ? firstRunKey(text) : null;
+    const key = isStr(text) && !waits(String(n["id"]), `bead_close.${f}`, text) ? firstRunKey(text) : null;
     if (key !== null) E(`bead_close.${f} references {run.${key}}, and the launch gave no value for it: bind it in run_context, or write the value into the graph`);
   }
   return errs;

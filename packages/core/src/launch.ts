@@ -1,7 +1,7 @@
 // The launch door: what happens between validation and the run directory; what cannot be honored is
 // refused with a named class, never silently accepted.
 import { bakeDefaults } from "./grammar/bake.ts";
-import type { GateProgram } from "./grammar/edges.ts";
+import type { GateProgram, NodeCtx } from "./grammar/edges.ts";
 import type { OwnerCaps, ValidateEnv } from "./grammar/env.ts";
 import { graphCeilingRefusal, graphErrorAddress, graphErrorRow, unreadableJsonRefusal } from "./grammar/errors.ts";
 import type { GraphError, GraphWarning } from "./grammar/errors.ts";
@@ -79,7 +79,7 @@ const fail = (refusal: LaunchRefusal): LaunchResult => ({ ok: false, ...refusal 
 /** What no value of a launch can repair in the graph that was chosen, and is said before one is asked for: a profile or model that
  *  is wrong as it is written, a `{run.KEY}` in a check that this launch never fills, and a key that this harness does not serve. */
 function beyondValues(graph: MutableJsonObject, env: ValidateEnv, every: LaunchArgs["everyText"]): LaunchRefusal | null {
-  const routed = routeNodes(structuredClone(graph), env, (text) => firstRunKey(text) !== null);
+  const routed = routeNodes(structuredClone(graph), env, (_step, _field, text) => firstRunKey(text) !== null);
   if (!routed.ok) return graphInvalid(routed.errors);
   return unboundArgvRefs(graph, (step) => fillsAll(step, every)) ?? unservedKeys(graph, env) ?? reworkRefusal(graph);
 }
@@ -114,11 +114,11 @@ export function parseGraph(name: string, text: string): { readonly graph: unknow
 /** Turn the submitted graph into the graph that runs, plus its bindings; every `params` violation arrives
  *  in ONE refusal, not one per field. */
 export function materialize(input: unknown, args: LaunchArgs, env: ValidateEnv): LaunchResult {
-  // A text that this launch fills says nothing yet: what depends on it is judged once it is filled, and with a made-up value never.
-  const waits = (step: string, text: string): boolean => fillsAll(step, args.everyText) && firstRunKey(text) !== null;
-  const { guessedKeys = [] } = args;
-  const isGuess = (text: string): boolean => [...text.matchAll(RUN_REF)].some(([, key = ""]) => guessedKeys.includes(key));
-  const stillWaits = (step: string, text: string): boolean => fillsAll(step, args.everyText) && isGuess(text);
+  // A text that this launch fills says nothing yet, so what depends on it is judged once it is filled. A place that the fill leaves
+  // open is not judged at all: it is for a value that nobody gave yet.
+  const waits: NodeCtx["waits"] = (step, _field, text) => fillsAll(step, args.everyText) && firstRunKey(text) !== null;
+  let open: ReadonlySet<string> = new Set();
+  const isOpen: NodeCtx["waits"] = (step, field) => open.has(placeOf(step, field));
   const submitted = judge(input, env, { waits });
   if (!submitted.ok) return fail(graphInvalid(submitted.errors));
   // Each of the two readings of `judged`, `document` in the bytes it arrived in and `baked` with the defaults in it, is a
@@ -206,24 +206,24 @@ export function materialize(input: unknown, args: LaunchArgs, env: ValidateEnv):
   if (binding !== undefined) {
     const bound = bindRunContext(concrete, binding, args);
     if ("refusal" in bound) return fail(bound.refusal);
-    concrete = bound.graph;
+    ({ graph: concrete, open } = bound);
     if (args.everyText !== undefined) {
       // The rules hold for what the texts say now.
-      const after = judge(concrete, env, { authored: false, baked: concrete, waits: stillWaits });
+      const after = judge(concrete, env, { authored: false, baked: concrete, waits: isOpen });
       if (!after.ok) return fail(graphInvalid(after.errors));
       judged = after;
     }
   }
 
   // Filling is behind us whether or not a binding came: a bead_close ref still standing was given no value.
-  const closes = nodesOf(concrete).flatMap((n) => beadCloseErrors(n, (text) => !isGuess(text)));
+  const closes = nodesOf(concrete).flatMap((n) => beadCloseErrors(n, isOpen));
   if (closes.length > 0) return fail(graphInvalid(some(closes)));
 
   // After filling, so a profile a run context names is judged by what it came out as.
-  const routed = routeNodes(concrete, env, isGuess);
+  const routed = routeNodes(concrete, env, isOpen);
   if (!routed.ok) return fail(graphInvalid(routed.errors));
 
-  const unbound = unboundArgvRefs(concrete, stillWaits);
+  const unbound = unboundArgvRefs(concrete, isOpen);
   if (unbound !== null) return fail(unbound);
 
   const strings = submitted.warnings.filter((row): row is string => typeof row === "string");
@@ -440,7 +440,11 @@ function fillContract(contract: MutableJsonObject, told: RunContextTold | undefi
   return { binding: Object.keys(eff).length > 0 ? eff : undefined };
 }
 
-type Bound = { readonly graph: MutableJsonObject } | { readonly refusal: LaunchRefusal };
+/** `open` is where a `{run.KEY}` of a made-up value stays, for a launch to fill. One that a value brought is filled by none, so a
+ *  place that has such a one is not open. */
+type Bound = { readonly graph: MutableJsonObject; readonly open: ReadonlySet<string> } | { readonly refusal: LaunchRefusal };
+
+const placeOf = (step: string, field: string): string => `${step} ${field}`;
 
 const fillsAll = (step: string, every: LaunchArgs["everyText"]): boolean => every === true || (Array.isArray(every) && every.includes(step));
 
@@ -486,7 +490,7 @@ function bindRunContext(graph: MutableJsonObject, told: RunContextTold, { everyT
       return n;
     });
     if (seeded === 0) return bad("run_context seed requires at least one first-wave agent");
-    return { graph: { ...graph, nodes: next } };
+    return { graph: { ...graph, nodes: next }, open: new Set() };
   }
 
   const launch = told.map;
@@ -500,16 +504,22 @@ function bindRunContext(graph: MutableJsonObject, told: RunContextTold, { everyT
     binding[key] = value;
   }
 
-  const render = (text: string, fanout: boolean): string => {
+  const open = new Set<string>();
+  const render = (text: string, fanout: boolean, place: string): string => {
     const used = new Set<string>();
+    let left = 0;
     const out = text.replace(RUN_REF, (whole, key: string) => {
       if (!RUN_KEY_OK.test(key)) throw new BindingError(`run_context malformed reference ${pyRepr(whole)}`);
       const value = binding[key];
       if (value === undefined) throw new BindingError(`run_context missing key ${pyRepr(key)} for ${pyRepr(whole)}`);
-      if (guessedKeys.includes(key)) return whole;
+      if (guessedKeys.includes(key)) {
+        left += 1;
+        return whole;
+      }
       used.add(key);
       return value;
     });
+    if (left > 0 && [...out.matchAll(RUN_REF)].length === left) open.add(place);
     if (fanout) {
       for (const key of used) {
         const value = binding[key] as string;
@@ -522,8 +532,11 @@ function bindRunContext(graph: MutableJsonObject, told: RunContextTold, { everyT
   };
 
   try {
-    const next = nodes.map((raw): JsonValue => renderOperative(raw, render, fillsAll(String(raw["id"]), every)));
-    return { graph: { ...graph, nodes: next } };
+    const next = nodes.map((raw): JsonValue => {
+      const step = String(raw["id"]);
+      return renderOperative(raw, (text, fanout, field) => render(text, fanout, placeOf(step, field)), fillsAll(step, every));
+    });
+    return { graph: { ...graph, nodes: next }, open };
   } catch (failure) {
     if (failure instanceof BindingError) return bad(failure.message);
     throw failure;
@@ -532,9 +545,9 @@ function bindRunContext(graph: MutableJsonObject, told: RunContextTold, { everyT
 
 class BindingError extends Error {}
 
-function firstRef(node: MutableJsonObject, role: "render" | "argv", skip: (text: string) => boolean = () => false): readonly [string, string] | null {
+function firstRef(node: MutableJsonObject, role: "render" | "argv", skip: (field: string, text: string) => boolean = () => false): readonly [string, string] | null {
   for (const entry of operativeEntries(node)) {
-    if (entry.role !== role || skip(entry.text)) continue;
+    if (entry.role !== role || skip(entry.field, entry.text)) continue;
     const key = firstRunKey(entry.text);
     if (key !== null) return [entry.field, key];
   }
@@ -543,13 +556,13 @@ function firstRef(node: MutableJsonObject, role: "render" | "argv", skip: (text:
 
 /** A `{run.KEY}` that is still in an argv element, in a graph file or out of a value, would reach the machine as
  *  a literal token — refused naming the node and field. One that `waits` for its value is left alone. */
-function unboundArgvRefs(graph: MutableJsonObject, waits: (step: string, text: string) => boolean): LaunchRefusal | null {
+function unboundArgvRefs(graph: MutableJsonObject, waits: NodeCtx["waits"]): LaunchRefusal | null {
   const why = "run_context fills a check's argv only in a saved graph, and leaves a value that holds a reference as it is; "
     + "write the value into the argv element literally (or hand it to the probe through a file); "
     + "refused before any write or spawn";
   for (const node of nodesOf(graph)) {
     const id = String(node["id"]);
-    const hit = firstRef(node, "argv", (text) => waits(id, text));
+    const hit = firstRef(node, "argv", (field, text) => waits(id, field, text));
     if (hit === null) continue;
     // The field label is the path with its index bracketed; the carrier is that label with the
     // trailing index stripped off.

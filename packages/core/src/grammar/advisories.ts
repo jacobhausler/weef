@@ -112,7 +112,7 @@ export function lintWarnings(baked: Dict, env: ValidateEnv, waits: NodeCtx["wait
       argv.length > 0 &&
       argv.length === arr(wait?.["until_argv"]).length &&
       argv.every((a) => a !== "") &&
-      !waits(String(nid), argv[0] ?? "") &&
+      !waits(String(nid), "wait.until_argv[0]", argv[0] ?? "") &&
       !probeOnHost(argv[0] ?? "", env)
     ) {
       out.push({
