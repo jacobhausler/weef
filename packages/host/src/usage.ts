@@ -54,7 +54,7 @@ export const VERBS = {
   diff: { called: "diff <run>", what: "says what another plan would do to a run",
     words: ["run"], instead: { "lane-key": "run" },
     takes: ["graph", "patch", "lane-key", "name", "concurrency", "dry-run", "owner"] },
-  retry: { called: "retry <run>", what: "runs what failed again",
+  retry: { called: "retry <run>", what: "runs what failed again, and names under `invalidated` the finished steps that keep an earlier result",
     words: ["run"], instead: { "lane-key": "run" },
     takes: ["whole", "revision", "lane-key", "owner"] },
   kill: { called: "kill <run> <step>", what: "ends the agent or the command of a step",
