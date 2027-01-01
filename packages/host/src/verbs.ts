@@ -174,10 +174,11 @@ const checked = (request: Request) => Effect.gen(function* () {
 const shown = (id: string, { detail }: Request, { owner }: Caller, codeOf: (status: Status) => Reply["code"] = () => 0): Effect.Effect<Reply, Refused> => Effect.gen(function* () {
   const dir = yield* dirOf(id);
   const { status, document } = yield* runOf(id);
-  yield* hasRead(owner, dir, status.view.notices);
   const adapter = (yield* Effect.orElseSucceed(harnessOf(status.about.harness), () => undefined))?.adapter;
   const fates = yield* Effect.scoped(Effect.map(openStore(dir, { readOnly: true }),
     (store) => Object.fromEntries(status.view.steps.map((step) => [step.id, textFates(store, adapter, dir, step)]))));
+  // Last: who is refused here has read nothing.
+  yield* hasRead(owner, dir, status.view.notices);
   return { said: detail === true ? detailed(status, dir, document, fates) : brief(status, dir, document, fates), code: codeOf(status) };
 });
 

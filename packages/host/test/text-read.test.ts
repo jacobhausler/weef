@@ -472,18 +472,25 @@ DatabaseSync.prototype.prepare = function (sql) {
   return real.call(this, sql);
 };`)}`;
 
-test("a store that cannot be opened to see its texts is said, and not taken for one whose texts were all read", async () => {
-  const at = oracled({ "a#0": { holds: true } });
-  const run = await at.start([agent("a")]);
+test("a store that cannot be opened to see its texts is said, not taken for one whose texts were all read, and its news stays news", async () => {
+  const at = oracled({ "a#0": { holds: true } }, "support/oracle-no-talk-adapter.ts");
+  const me = { ORACLE_SESSION: "me" };
+  const run = await at.start([agent("a")], me);
   await at.running(run, "a");
   await at.steer(run, "a", "never looked at");
   await at.ok("kill", run, "a");
   await at.over(run);
+  let refused = 0;
   for (const most of [0, 1, 2, 3]) {
-    const { code, out } = await at.weefAs({ BUN_OPTIONS: shutAfter(most) }, "status", run);
+    const { code, out } = await at.weefAs({ ...me, BUN_OPTIONS: shutAfter(most) }, "status", run);
     if (code === 0) assert.deepEqual(out.steps.a.unread, [{ text: "never looked at", fate: "unread" }], `${String(most)} opened`);
-    else assert.match(out.refused.error, /run\.sqlite cannot be read: disk I\/O error/u);
+    else {
+      refused += 1;
+      assert.match(out.refused.error, /run\.sqlite cannot be read: disk I\/O error/u);
+    }
   }
+  assert.ok(refused > 1, String(refused));
+  assert.match((await at.weefAs(me, "inbox")).out.text, /The run is over: failed[^]*Text nobody read in a: "never looked at"/u);
 });
 
 function rngOf(seed: number): () => number {
