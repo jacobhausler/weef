@@ -335,6 +335,8 @@ function resolveParams(graph: MutableJsonObject, told: RunContextTold | undefine
     flag("*", "where gates removed every node — this binding launches an empty graph");
     return { refusal: violationRefusal(violations) };
   }
+  // A choice that is wrong or that nobody made says nothing of the steps: what the harness refuses of them is no answer yet.
+  const chose = violations.length === 0 && kept.every((n) => Object.keys(obj(n["by"]) ?? {}).every((slot) => Object.hasOwn(eff, slot)));
   for (const n of kept) {
     const by = obj(n["by"]);
     if (by !== undefined) {
@@ -355,9 +357,6 @@ function resolveParams(graph: MutableJsonObject, told: RunContextTold | undefine
 
   // The totality pass asks the owner of the `{run.KEY}` enumeration, over the MATERIALIZED graph: a
   // reference that lived only in an unchosen `by` case counts for nothing — which is the point.
-  // A binding that already broke the contract is answered as it stands: the harness keys of the graph that
-  // binding would have made are no part of that answer.
-  const chose = violations.length === 0;
   const finalRefs = referKeys(concrete);
   for (const slot of Object.keys(params).sort()) {
     const d = obj(params[slot]) ?? {};

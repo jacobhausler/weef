@@ -284,6 +284,28 @@ test("a params violation is answered as it stands, not behind a key the harness 
   assert.equal(bound.out.refused.errorType, "host_bound_key", JSON.stringify(bound.out));
 });
 
+test("a tune without a default that drives by is named, not the profile it has not chosen", async () => {
+  const at = box({ "*": { says: { ok: true } } }, { harnesses: { values: { module: join(import.meta.dirname, "support/values-adapter.ts") } } });
+  const graph = {
+    name: "unchosen",
+    params: { size: { kind: "tune", domain: ["s", "l"] } },
+    nodes: [{ id: "a", type: "agent", profile: "nobody", goal: "do {run.size}", by: { size: { s: { profile: "reviewer" }, l: { profile: "reviewer" } } } }],
+  };
+  await at.ok("save", "unchosen", at.file("unchosen.json", graph), "--on", "values");
+  for (const argv of [
+    ["run", "--from", "unchosen", "--on", "values", "--dry-run"],
+    ["run", at.file("unchosen-file.json", graph), "--on", "values", "--dry-run"],
+  ]) {
+    const { code, out } = await at.weef(...argv);
+    assert.equal(code, 2, JSON.stringify(out));
+    assert.equal(out.refused.errorType, "params_contract", JSON.stringify(out));
+    assert.match(out.refused.error, /size: required tune is unbound, and it has no default/u);
+    assert.doesNotMatch(out.refused.error, /profile/u);
+  }
+  const chosen = await at.weef("run", "--from", "unchosen", "--on", "values", "--values", '{"size":"s"}', "--dry-run");
+  assert.equal(chosen.code, 0, JSON.stringify(chosen.out));
+});
+
 test("a profile or model the harness refuses is refused before a value is asked for", async () => {
   const at = box({ "*": { says: { ok: true } } }, { harnesses: { standin: { module: standin }, values: { module: join(import.meta.dirname, "support/values-adapter.ts") } } });
   // A graph file: no value of the contract can make the model known.
