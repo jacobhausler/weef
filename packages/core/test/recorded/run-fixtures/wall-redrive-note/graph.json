@@ -1,0 +1,12 @@
+{
+ "name": "wall-redrive-note",
+ "nodes": [
+  {
+   "goal": "Write the note.",
+   "id": "a",
+   "timeout": 2,
+   "type": "agent"
+  }
+ ],
+ "result": "a"
+}
