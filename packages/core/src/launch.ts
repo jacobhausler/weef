@@ -42,7 +42,7 @@ type LaunchErrorType =
   | "host_bound_key"
   /** `rework` is grammar-legal and wf/1 is acyclic: the loop is not wired. */
   | "engine_loop_not_wired"
-  /** A `{run.KEY}` is left in the argv of a check, which only a saved graph has filled. */
+  /** A `{run.KEY}` is left in the argv of a check: only a saved graph fills that, and only from its values. */
   | "unbound_run_ref"
   /** The `params` contract, with every violation in it. */
   | "params_contract"
@@ -505,7 +505,7 @@ function firstRef(node: MutableJsonObject, role: "render" | "argv"): readonly [s
 /** A `{run.KEY}` that is still in an argv element, in a graph file or out of a value, would reach the machine as
  *  a literal token — refused naming the node and field. */
 function unboundArgvRefs(graph: MutableJsonObject): LaunchRefusal | null {
-  const why = "run_context renders goals, contexts, questions and profile only, never command argv; "
+  const why = "run_context fills a check's argv only in a saved graph, and leaves a value that holds a reference as it is; "
     + "write the value into the argv element literally (or hand it to the probe through a file); "
     + "refused before any write or spawn";
   for (const node of nodesOf(graph)) {
