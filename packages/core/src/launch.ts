@@ -91,13 +91,15 @@ const beforeAsking = (graph: MutableJsonObject, env: ValidateEnv, refusal: Launc
 /** What a launch may say. `name` overrides the graph's own; the two widths are refused when the graph
  *  already declares them; `runContext` is a map of bindings or a seed note. `everyText` fills a `{run.KEY}` also
  *  where a launch leaves it as its author wrote it, in an echo's `output`, a gate's `options` and `default_option` and a check's
- *  `until_argv`: `true` for a saved graph, or the ids of the saved steps of a graph that includes them. */
+ *  `until_argv`: `true` for a saved graph, or the ids of the saved steps of a graph that includes them. `guessedKeys` are the keys
+ *  of `runContext` whose values a check made up for a graph that nobody gave any: what a profile made of one says nobody knows. */
 export type LaunchArgs = {
   readonly name?: string;
   readonly concurrency?: number;
   readonly itemConcurrency?: number;
   readonly runContext?: JsonObject | string;
   readonly everyText?: true | readonly string[];
+  readonly guessedKeys?: readonly string[];
 };
 
 /** The value a graph file holds, for `open` to judge, or why the file is not read: more bytes than a graph may have, which
@@ -200,7 +202,7 @@ export function materialize(input: unknown, args: LaunchArgs, env: ValidateEnv):
 
   // A profile that the run context fills from a value a check made up: nobody chose that name, so nobody knows it.
   // Read before the binding: after it the reference is gone and only the made-up name is left.
-  const guessedKeys = env.serves?.guessedKeys ?? [];
+  const guessedKeys = args.guessedKeys ?? [];
   const guessedSteps = guessedKeys.length === 0 ? [] : nodesOf(concrete).flatMap((n) => {
     const text = n["profile"];
     return isStr(text) && [...text.matchAll(RUN_REF)].some(([, key]) => guessedKeys.includes(key ?? "")) ? [String(n["id"])] : [];

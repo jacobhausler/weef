@@ -64,8 +64,6 @@ export type ValidateEnv = {
   readonly serves?: {
     readonly bead_close?: true; readonly display_title?: true; readonly exec?: true; readonly mode?: true;
     readonly profile?: readonly string[]; readonly read_only?: true; readonly repo?: true;
-    /** The run context keys whose values a check made up for a graph that nobody gave any: what a profile made of one says nobody knows. */
-    readonly guessedKeys?: readonly string[];
   };
 };
 

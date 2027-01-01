@@ -172,16 +172,13 @@ export const judged = (source: Source, launch: Launch, dir = join(runsRoot(), "n
   const { graph } = source;
   const every = everyTextOf(source);
   const context = handed(values, every);
-  const here = yield* envOf(adapter, graph, home);
-  // The run context of a check that nobody gave values to: what a profile made of one says nobody knows.
-  const guessedKeys = isObject(guesses) ? Object.keys(guesses) : undefined;
-  const env = guessedKeys === undefined ? here : { ...here, serves: { ...here.serves, guessedKeys } };
+  const env = yield* envOf(adapter, graph, home);
   yield* refuseFolded(graph, weefHome(), diskHere);
   const { seen: runDir } = inRun(dir);
   const unkept = adapter.unkept?.(runDir);
   const made = open(graph, {
     env, runDir, model: yield* modelOf(launch.model),
-    args: { ...(name === undefined ? {} : { name }), ...(concurrency === undefined ? {} : { concurrency }), ...(context === undefined ? {} : { runContext: context as string }), ...(every === undefined ? {} : { everyText: every }) },
+    args: { ...(name === undefined ? {} : { name }), ...(concurrency === undefined ? {} : { concurrency }), ...(context === undefined ? {} : { runContext: context as string }), ...(every === undefined ? {} : { everyText: every }), ...(guesses === undefined ? {} : { guessedKeys: Object.keys(guesses) }) },
   }, { nowMs: Date.now(), draw: Math.random, files: localFiles(runDir), seats: [], ...(unkept === undefined ? {} : { unkept }) });
   if ("refused" in made) return yield* Effect.fail(refusedBy(made.refused, source.inner));
   yield* refuseUnserved(adapter, made.run.launch.graph, made.run.launch.model);
