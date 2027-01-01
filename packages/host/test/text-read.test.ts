@@ -490,7 +490,7 @@ test("a store that cannot be opened to see its texts is said, not taken for one 
     }
   }
   assert.ok(refused > 1, String(refused));
-  assert.match((await at.weefAs(me, "inbox")).out.text, /The run is over: failed[^]*Text nobody read in a: "never looked at"/u);
+  assert.match((await at.weefAs(me, "inbox")).out.text, /The run is over: failed.*Text nobody read in a: "never looked at"/su);
 });
 
 function rngOf(seed: number): () => number {
