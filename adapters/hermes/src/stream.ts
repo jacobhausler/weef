@@ -77,6 +77,12 @@ const INTERRUPTED = 130;
  *  word of a gateway is final. */
 const GATEWAY_AWAY = /^(?:Gateway (?:draining|starting): |Gateway inaccessible: (?:invalid_control_peer|(?:incomplete|invalid)_control_response)\b|Gateway disconnected|Gateway connection|runtime_(?:draining|retired)\b)/u;
 
+/** What Hermes says to every prompt for a session whose last turn was lost with a gateway that crashed, until that turn is acknowledged. */
+const PAUSED = /^Your message was not sent\. To continue, run `hermes sessions discard (\S+) --yes`, or resume this session in an interactive chat and \/discard the paused turn there; then send it again\.$/u;
+
+/** Whether Hermes refused the prompt of this round because of a turn that it lost in the session of the round. */
+export const isPaused = ({ result }: Said): boolean => result?.exit_code === 3 && PAUSED.exec(result.error ?? "")?.[1] === result.session_id;
+
 /** How long after such a word the gateway is tried again. */
 const GATEWAY_AGAIN_MS = 30_000;
 
@@ -117,7 +123,7 @@ export function endOf({ turns, result }: Said, complaint: string): "complete" | 
   const reason = result.error === NO_CREDENTIALS ? complaint.split("\n").find((line) => NO_PROVIDER.test(line)) : undefined;
   if (reason !== undefined) return notLoggedIn(LOG_IN, reason);
   if (result.error !== undefined && NO_PROVIDER.test(result.error)) return notLoggedIn(LOG_IN, result.error);
-  if (result.error !== undefined && GATEWAY_AWAY.test(result.error)) {
+  if (result.error !== undefined && (GATEWAY_AWAY.test(result.error) || isPaused({ turns, result }))) {
     // A turn that had begun has gone with its gateway, or the gateway ends it because its client is gone; a prompt that comes before that
     // waits behind it. The session goes on. Before that nothing was asked.
     if (turns.length > 0) return { kind: "interrupted", detail: result.error };
