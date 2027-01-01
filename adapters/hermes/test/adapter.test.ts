@@ -36,7 +36,7 @@ function weef(nodes: readonly object[], agents: Readonly<Record<string, unknown>
 const providerCalls = (script: string): readonly (readonly string[])[] => asked(script).filter((argv) => argv.includes("weef-plugin"));
 
 test("a wall with a command open is re-driven in the same Hermes session, and the stand-in shows the text it gets", async () => {
-  const at = weef([{ id: "a", type: "agent", goal: "Write the note.", timeout: 1 }], { a: [{ sleep_before: 30 }, { answer: { ok: true } }] });
+  const at = weef([{ id: "a", type: "agent", goal: "Write the note.", timeout: 3 }], { a: [{ sleep_before: 30 }, { answer: { ok: true } }] });
   const { records } = await at.run();
   assert.deepEqual([records["a"]?.status, records["a"]?.output, records["a"]?.attempts], ["done", { ok: true }, 2], JSON.stringify(records["a"]));
   assert.deepEqual(logOf(at.script).map(({ resumed }) => resumed), [false, true]);
@@ -44,8 +44,8 @@ test("a wall with a command open is re-driven in the same Hermes session, and th
   assert.equal(prompts.length, 2, JSON.stringify(prompts));
   const note = prompts[1] as string;
   for (const said of [
-    "The last round ended early: timeout after 1s.",
-    "You have 1s again.",
+    "The last round ended early: timeout after 3s.",
+    "You have 3s again.",
     "Do not start over: continue from where you were.",
   ]) assert.ok(note.includes(said), `${JSON.stringify(said)} is missing: ${note}`);
   assert.ok(note.includes("\n\nWrite the note."), `the whole task follows the note: ${note}`);

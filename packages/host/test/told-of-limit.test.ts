@@ -86,13 +86,13 @@ test("a wall with a command open is re-driven in the same session with a note th
 
 test("when the second wall falls too the step ends there", async (t) => {
   const at = await work(
-    { name: "told", nodes: [{ id: "a", type: "agent", goal: "Write the note.", timeout: 1 }] },
+    { name: "told", nodes: [{ id: "a", type: "agent", goal: "Write the note.", timeout: 3 }] },
     { agents: { a: { tool: "sleep 10", answer: { ok: true } } }, node_timeout: 20 },
   );
   t.after(() => rmSync(at.dir, { recursive: true, force: true }));
   assert.deepEqual([at.waited.code, at.record["status"], at.record["error_class"], at.record["attempts"]], [1, "failed", "timeout", 2], JSON.stringify(at.record));
   assert.equal(at.names.length, 2);
-  assert.ok(at.promptOf("2").includes("The last round ended early: timeout after 1s."), at.promptOf("2"));
+  assert.ok(at.promptOf("2").includes("The last round ended early: timeout after 3s."), at.promptOf("2"));
 });
 
 test("a harness that cannot resume gets a new session that names its folder and its files", async (t) => {
