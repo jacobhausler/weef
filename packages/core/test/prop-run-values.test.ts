@@ -157,8 +157,9 @@ test("a saved graph with its values and the same graph written out by hand are a
     const fromFile = launched(around, { runContext: values, everyText: theirs });
     assert.equal(fromFile, asSaid(launched(twinOf(around, values, (id) => id !== "own"), { everyText: theirs })), `${where}: a graph file around a saved graph differs from its twin`);
     if (!fromFile.startsWith("refused")) {
-      const { warnings } = JSON.parse(fromFile) as { readonly warnings: readonly { readonly node?: string; readonly field?: string }[] };
-      assert.deepEqual(warnings.filter(({ node }) => node === "own").map(({ field }) => field), ["options[0]", "default_option"], where);
+      const { warnings } = JSON.parse(fromFile) as { readonly warnings: readonly { readonly field?: string; readonly msg?: string }[] };
+      assert.deepEqual(warnings.filter(({ field }) => field === "run_ref").map(({ msg }) => msg?.slice(0, msg.indexOf(": "))),
+        ["a {run.KEY} stays as it is written in own.options[0] ({run.own}), own.default_option ({run.own})"], where);
     }
 
     // A value that is not supplied is refused by its key.

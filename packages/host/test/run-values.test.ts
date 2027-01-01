@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import test from "node:test";
-import { box, until } from "./support/box.ts";
+import { agent, box, until } from "./support/box.ts";
 
 const standin = join(import.meta.dirname, "support/standin-adapter.ts");
 const atWith = (harnesses: object = { standin: { module: standin } }) => box({ "*": { says: { ok: true } } }, { harnesses });
@@ -553,7 +553,7 @@ test("a check that nobody gave values to judges what is known, and names no valu
   assert.match(given.out.refused.error, /argv\[0\] "nowhere-to-be-found" is not resident/u);
 });
 
-test("a graph file warns of each option, default and echo output whose `{run.KEY}` stays, and a saved graph of none that it fills", async () => {
+test("a graph file says where a `{run.KEY}` stays in an option, a default or an echo output, and a saved graph only where it fills none", async () => {
   const at = atWith();
   await at.ok("save", "inner", at.file("inner.json", { name: "inner", nodes: [{ id: "e", type: "echo", output: "inner {run.v}" }] }));
   const nodes = [
@@ -562,12 +562,9 @@ test("a graph file warns of each option, default and echo output whose `{run.KEY
     { id: "deep", type: "echo", output: { said: ["{run.v}"] } },
     { id: "plain", type: "echo", output: "nothing" },
   ];
-  const way = "only a saved graph has this place filled, so save this graph and start the saved one, or write the value in";
-  const deep = "node deep: output: keeps {run.v} as it is written: an output is filled only where it is one text, so write the value in";
-  const kept = [
-    `node ask: options[0]: keeps {run.v} as it is written: ${way}`, `node ask: options[2]: keeps {run.v} and {run.w} as it is written: ${way}`,
-    `node ask: default_option: keeps {run.v} as it is written: ${way}`, `node own: output: keeps {run.v} as it is written: ${way}`, deep,
-  ];
+  const way = "only a saved graph has such a place filled, so save this graph and start the saved one, or write the value in";
+  const deep = "graph: run_ref: a {run.KEY} stays as it is written in deep.output ({run.v}): an output is filled only where it is one text, so write the value in";
+  const kept = [`graph: run_ref: a {run.KEY} stays as it is written in ask.options[0] ({run.v}), ask.options[2] ({run.v}, {run.w}), ask.default_option ({run.v}), own.output ({run.v}): ${way}`, deep];
   for (const [name, more] of [["lone", {}], ["around", { include: [{ as: "sub", use: "inner" }] }]] as const) {
     const file = at.file(`${name}.json`, { name, ...more, nodes });
     assert.deepEqual((await at.ok("validate", file)).warnings, kept, name);
@@ -577,4 +574,11 @@ test("a graph file warns of each option, default and echo output whose `{run.KEY
     assert.deepEqual((await at.ok("save", name, file)).warnings, [deep], name);
     assert.deepEqual((await at.ok("run", "--from", name, "--values", '{"v":"9","w":"8"}')).warnings, [deep], name);
   }
+
+  // A graph with many of them gets one line that an agent can pay for: the first ones, and how many there are beside.
+  const many = Array.from({ length: 300 }, (_, i) => ({ id: `says_${String(i)}`, type: "echo", output: "{run.v}" }));
+  const { warnings } = await at.ok("validate", at.file("many.json", { name: "many", nodes: [agent("a"), ...many] }));
+  assert.equal(warnings.length, 1, JSON.stringify(warnings));
+  assert.match(warnings[0], /in says_0\.output \(\{run\.v\}\), says_1\.output .*, says_29\.output \(\{run\.v\}\) and 270 more: only a saved graph/u);
+  assert.ok(warnings[0].length < 2048, String(warnings[0].length));
 });
