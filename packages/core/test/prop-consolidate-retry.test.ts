@@ -1,8 +1,9 @@
 // A consolidate step over a random order of commands, behind a fan-out that may lose items, files, its repository and its
 // budget, and before steps that take what there is. What the run spent is what it was asked for, no answer is folded twice
 // unless a whole retry or an edit asks for it, no command changes the record of a step that it does not name, no answer stands
-// for another item than its own, the view says what the step waits for, and a run whose provider is back ends without an edit,
-// but for one whose fan-out failed and was caught: the step that should fold it then says so.
+// for another item than its own, the view says what the step waits for, a failure that is caught never costs it the answers that
+// it waited to fold, and a run whose provider is back ends without an edit, but for one whose fan-out failed and was caught: the
+// step that should fold it then says so.
 import assert from "node:assert/strict";
 import test from "node:test";
 import { answerFence } from "../src/engine/answer.ts";
@@ -110,7 +111,7 @@ function rowsOf(text: string): readonly Fold[] {
 test("a consolidate step over random commands spends what it was asked for, leaves alone what it does not name, and ends without an edit", () => {
   const seen = {
     retried: 0, whole: 0, stopped: 0, amended: 0, edited: 0, killed: 0, foldedAgain: 0, batches: 0,
-    failedItem: 0, cancelledItem: 0, fileTaken: 0, repoTaken: 0, budgetUsedUp: 0, leftPartial: 0, askedPartial: 0, readEarlier: 0, listAnew: 0, listKept: 0, waitsForInput: 0, fanCaught: 0,
+    failedItem: 0, cancelledItem: 0, fileTaken: 0, repoTaken: 0, budgetUsedUp: 0, leftPartial: 0, askedPartial: 0, readEarlier: 0, listAnew: 0, listKept: 0, waitsForInput: 0, inputCaught: 0, fanCaught: 0,
   };
   for (let nth = 0; nth < CASES; nth += 1) {
     const seed = (SEED + nth * 7919) >>> 0;
@@ -128,10 +129,11 @@ test("a consolidate step over random commands spends what it was asked for, leav
     const lateInput = r.chance(0.15);
     const beside = lateInput || r.chance(0.3);
     const caught: JsonObject = r.chance(0.3) ? { on_fail: "skip" } : {};
+    const ctxCaught: JsonObject = beside && r.chance(0.5) ? { on_fail: r.pick(["skip", "side"]) } : {};
     const graph: JsonObject = {
       name: "fold", ...(capped ? { budget: { tokens: 20 + r.int(60) } } : {}), nodes: [
         { id: "fan", type: "agent", goal: "do {item}", retry: { bounded: 0, transient: 0 }, fanout: { goal: "do {item}", items, ...quorum }, ...promise, ...caught },
-        agent("ctx"),
+        agent("ctx", ctxCaught),
         agent("fold", { after: beside ? ["fan", "ctx"] : ["fan"], ...(lateInput ? { inputs: ["ctx.rules"] } : {}), consolidate: { from: "fan", batch: r.pick([1, 1, 2, 3]) } }),
         // It takes away what the fan-out left.
         agent("move", { after: ["fan"] }),
@@ -164,7 +166,7 @@ test("a consolidate step over random commands spends what it was asked for, leav
           if (times > 1) seen.foldedAgain += 1;
           assert.ok(times <= allowed, `${where}: answer ${String(gen)} of item ${String(index)} was folded by batch ${String(times)}, and only ${String(allowed)} may`);
         }
-        if (lateInput) assert.match(text, /count twice/u, `${where}: a batch was asked without its inputs`);
+        if (lateInput) assert.match(text, "on_fail" in ctxCaught ? /count twice|ctx\.rules \(skipped/u : /count twice/u, `${where}: a batch was asked without its inputs`);
         seen.batches += 1;
         world.end(key, { consolidated: 1 }, 7);
       } else if (step === "move") {
@@ -215,12 +217,13 @@ test("a consolidate step over random commands spends what it was asked for, leav
       }
     };
 
+    let startsOver = false;
     for (let acts = 0; acts < 32; acts += 1) {
       const what = world.prompts.length === 0 ? r.pick([10, 10, 10, 11]) : r.int(12);
       const prompt = world.prompts.length === 0 ? undefined : r.pick([...world.prompts]);
       if (prompt !== undefined && what < 8) {
-        // Batches, and the list that is made of what they lost, fail often enough for a retry to find some of them done.
-        if (r.chance(/^(?:fold|redo)#/u.test(prompt.key) ? 0.5 : 0.25)) world.end(prompt.key, "dies", 4);
+        // Batches, the list that is made of what they lost, and the step they read fail often enough for a retry to find some of them done.
+        if (r.chance(/^(?:fold|redo|ctx)#/u.test(prompt.key) ? 0.5 : 0.25)) world.end(prompt.key, "dies", 4);
         else answers(prompt.key, prompt.text);
       } else if (what === 8) {
         if (!("refused" in world.tell({ do: "kill", step: r.pick(["fold", "fan", "side", "redo"]) }))) seen.killed += 1;
@@ -228,17 +231,22 @@ test("a consolidate step over random commands spends what it was asked for, leav
         if (r.chance(0.4) && !("refused" in world.tell({ do: "stop" }))) seen.stopped += 1;
       } else if (what === 10) retry(r.chance(0.3));
       else {
-        const edited = r.pick([undefined, "side", "side", "fold"]);
+        const edited = r.pick([undefined, "side", "fold", "ctx"]);
         if ("refused" in world.amend(edited)) continue;
         seen[edited === undefined ? "amended" : "edited"] += 1;
-        if (edited === "fold") allowed += 1;
+        if (edited === "fold" || (edited === "ctx" && beside)) allowed += 1;
       }
       if (world.run.ended !== undefined) check();
+      if (startsOver && "on_fail" in ctxCaught) {
+        assert.doesNotMatch(world.records["fold"]?.error ?? "", /inputs could not be read/u, `${where}: the consolidate step waited for its inputs, and failed over a step whose failure is caught`);
+        if (world.records["ctx"]?.status === "skipped") seen.inputCaught += 1;
+      }
       const fold = view(world.run).steps.find(({ id }) => id === "fold");
+      startsOver = fold?.state === "pending" && world.records["fan"] !== undefined;
       // A run that its budget is ending starts nothing more, whatever a step waits for.
       if (world.run.ended !== undefined || capped || fold?.state !== "pending") continue;
       assert.notDeepEqual(fold.waitsFor, [], `${where}: the consolidate step has not begun, and the view says that it waits for nothing`);
-      if (world.records["fan"] !== undefined) seen.waitsForInput += 1;
+      if (startsOver) seen.waitsForInput += 1;
     }
 
     // The provider is back: an owner who only answers, retries and amends without a change brings the run to its end.
