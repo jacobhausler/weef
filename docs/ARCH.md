@@ -271,6 +271,7 @@ An adapter says how its program is started and what its output means. What only 
 | Its owner hears each piece of news, once, whether he asks or is told | `host.system.ts`: `news-is-told-once`, `always-finishes`; `talk.test.ts` |
 | A text to a step is read once | `host.system.ts`: `always-finishes`; `talk.test.ts` |
 | What a command left in the background lives on, and a command at work does not | `cli.test.ts`, `exec.test.ts` |
+| What a stopped or cut-off run left in its harness's sessions is ended, or named, also when its driver dies | `left.system.ts`, `left.test.ts`, `adapters/hermes/test/left.test.ts` |
 | The command of an `exec` step and the check of a gate run only when somebody allowed exactly that one | `exec.test.ts`, `cli.test.ts`, `mcp.test.ts` |
 | A run is over when nothing of it is at work | `host.system.ts`: `a-stopped-run-is-quiet`, `cli.test.ts` |
 | Never more agents at work than there are seats, and nobody waits for ever | `seats.tear.ts`, `seats.test.ts` |

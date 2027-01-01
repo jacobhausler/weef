@@ -1,7 +1,7 @@
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import type { Adapter, Agent, Ask, Program, Talk } from "@weefco/weef";
-import { prompt, steer } from "./gateway.ts";
+import { endLeft, prompt, steer } from "./gateway.ts";
 import { hermesBin, homeOf, homeOr, rootOf } from "./homes.ts";
 import { dirty, rules, unfenced, unkeptIn, willing } from "./keys.ts";
 import { missing, namesFor, unknownProviders } from "./models.ts";
@@ -76,5 +76,5 @@ export default {
   },
   unkept: unkeptIn,
   used: ({ id, home, profile }) => usedBy(id, homeOf(homeOr(home), profile)),
-  talk: { prompt, steer, callOf },
+  talk: { prompt, steer, endLeft, callOf },
 } satisfies Adapter;

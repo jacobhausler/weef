@@ -94,6 +94,10 @@ A harness may take the first word of a prompt for a command of its own, and answ
 
 At a limit, a `stop` or a `kill`, the process tree of the program is ended across process groups: every process that descends from it is stopped first, then its group is killed. There is no SIGTERM before it, so nothing can be cleaned up or printed. When a program ends by itself, what it left in the background lives on as well.
 
+## What a round left behind
+
+A harness whose sessions outlive their agent's process can end what its sessions left running outside it: `Talk.endLeft(sessions, mayEnd)` gets every session that is to be ended by then in one call, those of all homes and profiles, and answers for each what it could not end, or nothing; one that could not be ended comes again in a later call; an adapter that needs a connection per home groups them itself. `mayEnd(session)` is asked before each kill: it is false once the agent has been asked again in that session, and what it has running is then left alone. The host allows the call ten seconds; a session it gets no answer for is named with the reason.
+
 ## What a step asks for
 
 - **`readOnly` and `singleCall` are promises.** The harness has to keep the tools away, those of the owner's MCP servers too. Asking the agent in words is not enough. On Codex a `read_only` step runs with `--ignore-user-config`, so it ignores `~/.codex/config.toml` entirely: keep credentials in the environment.

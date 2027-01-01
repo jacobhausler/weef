@@ -79,6 +79,10 @@ export type Talk = {
   readonly prompt: (to: Session, message: () => { readonly text: string; readonly id: string } | undefined, queue: boolean) => Promise<"taken" | "busy">;
   /** Hands a text to the turn that a session is in, which reads it before it goes on. */
   readonly steer: (to: Session, text: string) => Promise<void>;
+  /** Ends what each session left running outside its agent's process. One call has every session that is to be ended by then,
+   *  those of other homes and profiles too, and one that could not be ended comes again. One answer for each: what it could
+   *  not end, or nothing. A session that `mayEnd` denies is at its work again, and is let alone. Without it, weef never asks. */
+  readonly endLeft?: (sessions: readonly Session[], mayEnd: (session: string) => boolean) => Promise<readonly { readonly session: string; readonly why?: string }[]>;
   /** How a session of this harness asks weef for something, as the text of a prompt says it. */
   readonly callOf: CallOf;
 };
