@@ -204,7 +204,7 @@ test("a profile is judged as the choice left it, and a by case that was not chos
   const guessed = await at.weef("validate", file("l"));
   assert.equal(guessed.code, 0, JSON.stringify(guessed.out));
   assert.deepEqual((guessed.out.warnings as readonly string[]).filter((line) => line.includes("not judged by the harness")),
-    ["step 'a' was not judged by the harness: its profile 'who' came from a value nobody gave"]);
+    ["step 'a' was not judged by the harness: nobody gave a value for its profile '{run.who}'"]);
 });
 
 test("a key the harness refuses anyway is refused at once, before any value is asked for", async () => {
@@ -521,4 +521,33 @@ test("a default_option is filled as the options are, and judged against the fill
   // A graph file leaves its options as they are written, so they are what it is judged by.
   const file = await at.weef("validate", at.file("nine-file.json", { name: "nine-file", nodes: [{ id: "g", type: "gate", ...gate, default_option: "ship 9" }] }));
   assert.match(file.out.refused.error, /default_option "ship 9" must be one of the gate's options/u);
+});
+
+test("a check that nobody gave values to judges what is known, and names no value that it made up", async () => {
+  const at = box({ "*": { says: { ok: true } } }, { harnesses: { values: { module: join(import.meta.dirname, "support/values-adapter.ts") } } });
+  const size = { kind: "tune", domain: ["s", "l"], default: "s" };
+  const wait = (...argv: readonly string[]): object => ({ every_s: 1, timeout_s: 9, until_argv: argv });
+  const gate = (fields: object): object => ({ id: "g", type: "gate", ...fields });
+  // Each of these starts with the right values, so a check has nothing against it.
+  for (const [name, graph, values] of [
+    ["program", { nodes: [gate({ wait: wait("{run.prog}", "-f", "x") })] }, { prog: "/bin/ls" }],
+    ["case", { params: { prog: { kind: "pin" }, size }, nodes: [gate({ by: { size: { s: { wait: wait("{run.prog}", "-f", "x") } } } })] }, { prog: "/bin/ls" }],
+    ["script", { nodes: [gate({ wait: wait("/bin/sh", "{run.script}") })] }, { script: "/bin/sh" }],
+    ["default", { nodes: [gate({ question: "Go?", options: ["{run.one}", "no"], default_option: "{run.other}", hold_timeout: 9 })] }, { one: "v", other: "v" }],
+    ["unneeded", { params: { x: { kind: "pin" }, size }, nodes: [{ id: "a", type: "agent", goal: "do", by: { size: { l: { goal: "do {run.x}" } } } }] }, { size: "l", x: "v" }],
+    ["close", { params: { id: { kind: "tune", domain: ["two words", "b-1"] } }, nodes: [{ id: "a", type: "agent", goal: "do", bead_close: { store: "/s", id: "{run.id}" } }] }, { id: "b-1" }],
+  ] as const) {
+    assert.deepEqual((await at.ok("save", name, at.file(`${name}.json`, { name, ...graph }))).warnings ?? [], [], name);
+    assert.deepEqual((await at.ok("validate", "--from", name)).warnings, [], name);
+    assert.deepEqual((await at.ok("library", name, "--check")).check, { ok: true }, name);
+    await at.ok("run", "--from", name, "--values", JSON.stringify(values), "--dry-run");
+  }
+
+  // What is wrong whatever the value is stays refused, as it is written.
+  const wrong = await at.weef("save", "wrong", at.file("wrong.json", { name: "wrong", nodes: [gate({ wait: wait("nowhere-to-be-found", "{run.x}") })] }));
+  assert.equal(wrong.code, 2, JSON.stringify(wrong.out));
+  assert.match(wrong.out.refused.error, /argv\[0\] "nowhere-to-be-found" is not resident/u);
+  // And a launch judges the value that it was given.
+  const given = await at.weef("run", "--from", "program", "--values", '{"prog":"nowhere-to-be-found"}', "--dry-run");
+  assert.match(given.out.refused.error, /argv\[0\] "nowhere-to-be-found" is not resident/u);
 });

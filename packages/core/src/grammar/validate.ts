@@ -11,6 +11,7 @@ import { graphNodeErrors } from "./rules-node.ts";
 import { nonEmpty, parse, toGraph } from "./parse.ts";
 import { lintWarnings, p95Warnings, s12Warnings, wallInvariantWarnings } from "./advisories.ts";
 import { modelPolicyRows, profileErrors, resolveModels, routeIntentRows } from "./models.ts";
+import { firstRunKey } from "./laws.ts";
 import { runRefScan } from "./runrefs.ts";
 
 function failWith(errors: readonly GraphError[]): Refused {
@@ -28,7 +29,7 @@ export function validate(raw: unknown, env: ValidateEnv): ValidateResult {
   const judged = judge(raw, env);
   if (!judged.ok) return judged;
   const { document, baked, warnings } = judged;
-  const routed = routeNodes(baked, env, { filled: false });
+  const routed = routeNodes(baked, env, (text) => firstRunKey(text) !== null);
   if (!routed.ok) return routed;
   return { ok: true, graph: toGraph(document), document, baked, resolvedRoutes: routed.routes, warnings };
 }
@@ -71,14 +72,14 @@ export function judge(
   if (errors.length > 0) return failWith(errors);
 
   const baked = done ?? bakeDefaults(graph);
-  warnings.push(...p95Warnings(baked), ...wallInvariantWarnings(baked), ...lintWarnings(baked, env));
+  warnings.push(...p95Warnings(baked), ...wallInvariantWarnings(baked), ...lintWarnings(baked, env, waits));
   return { ok: true, document: graph, baked, warnings, programs };
 }
 
 /** Settle the route of every agent and write it into the nodes of `baked`, which a launch stores: run it once, after the last
- * change to a node. */
-export function routeNodes(baked: Dict, env: ValidateEnv, { filled = true, guessed = [] }: { readonly filled?: boolean; readonly guessed?: readonly string[] } = {}): { readonly ok: true; readonly routes: ResolvedRoutes } | Refused {
-  const profileRows = profileErrors(baked, env, filled, guessed);
+ * change to a node. Nothing is known of a profile whose text `waits` for a value. */
+export function routeNodes(baked: Dict, env: ValidateEnv, waits: (text: string) => boolean): { readonly ok: true; readonly routes: ResolvedRoutes } | Refused {
+  const profileRows = profileErrors(baked, env, waits);
   if (profileRows.length > 0) return failWith(profileRows);
   const policyRows = modelPolicyRows(baked, env);
   if (policyRows.length > 0) return failWith(policyRows);

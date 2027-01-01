@@ -71,8 +71,6 @@ type LaunchResult =
       readonly programs: readonly GateProgram[];
       readonly bindings?: Readonly<Record<string, string>> | undefined;
       readonly warnings: readonly (string | GraphWarning)[];
-      /** The steps whose `profile` was filled from a value a check made up: nobody chose that name. */
-      readonly guessedSteps?: readonly string[] | undefined;
     }
   | ({ readonly ok: false } & LaunchRefusal);
 
@@ -81,10 +79,10 @@ const fail = (refusal: LaunchRefusal): LaunchResult => ({ ok: false, ...refusal 
 /** A key this harness refuses anyway stands before any value that a refusal would ask for; so does a `{run.KEY}`
  *  in the argv of a check that this launch never fills, and a profile or model that is wrong as this launch reads it. */
 const beforeAsking = (graph: MutableJsonObject, env: ValidateEnv, refusal: LaunchRefusal, every?: LaunchArgs["everyText"]): LaunchRefusal => {
-  const first = unservedKeys(graph, env) ?? unboundArgvRefs(graph, every) ?? reworkRefusal(graph);
+  const first = unservedKeys(graph, env) ?? unboundArgvRefs(graph, (step) => fillsAll(step, every)) ?? reworkRefusal(graph);
   if (first !== null) return first;
   // The graph as it stands, before any value is substituted: a profile or model refused here would be refused anyway.
-  const routed = routeNodes(structuredClone(graph), env, { filled: false });
+  const routed = routeNodes(structuredClone(graph), env, (text) => firstRunKey(text) !== null);
   return routed.ok ? refusal : graphInvalid(routed.errors);
 };
 
@@ -92,7 +90,8 @@ const beforeAsking = (graph: MutableJsonObject, env: ValidateEnv, refusal: Launc
  *  already declares them; `runContext` is a map of bindings or a seed note. `everyText` fills a `{run.KEY}` also
  *  where a launch leaves it as its author wrote it, in an echo's `output`, a gate's `options` and `default_option` and a check's
  *  `until_argv`: `true` for a saved graph, or the ids of the saved steps of a graph that includes them. `guessedKeys` are the keys
- *  of `runContext` whose values a check made up for a graph that nobody gave any: what a profile made of one says nobody knows. */
+ *  of `runContext` whose values a check made up for a graph that nobody gave any: they serve the choice of `where` and `by`, and
+ *  each `{run.KEY}` of theirs stays as it is written, so that nothing made up is judged or named. */
 export type LaunchArgs = {
   readonly name?: string;
   readonly concurrency?: number;
@@ -117,8 +116,11 @@ export function parseGraph(name: string, text: string): { readonly graph: unknow
 /** Turn the submitted graph into the graph that runs, plus its bindings; every `params` violation arrives
  *  in ONE refusal, not one per field. */
 export function materialize(input: unknown, args: LaunchArgs, env: ValidateEnv): LaunchResult {
-  // A text that this launch fills says nothing yet: what depends on it is judged once it is filled.
+  // A text that this launch fills says nothing yet: what depends on it is judged once it is filled, and with a made-up value never.
   const waits = (step: string, text: string): boolean => fillsAll(step, args.everyText) && firstRunKey(text) !== null;
+  const { guessedKeys = [] } = args;
+  const isGuess = (text: string): boolean => [...text.matchAll(RUN_REF)].some(([, key = ""]) => guessedKeys.includes(key));
+  const stillWaits = (step: string, text: string): boolean => fillsAll(step, args.everyText) && isGuess(text);
   const submitted = judge(input, env, { waits });
   if (!submitted.ok) return fail(graphInvalid(submitted.errors));
   // Each of the two readings of `judged`, `document` in the bytes it arrived in and `baked` with the defaults in it, is a
@@ -161,7 +163,7 @@ export function materialize(input: unknown, args: LaunchArgs, env: ValidateEnv):
   let stamped: Record<string, string> | undefined;
 
   if (asRead["params"] !== undefined) {
-    const seam = resolveParams(asRead, told, env, args.everyText);
+    const seam = resolveParams(asRead, told, env, args);
     if ("refusal" in seam) return fail(seam.refusal);
     // The choice was made in the graph as it is written, so the defaults and presets are those of what was chosen.
     const patched = judge(seam.graph, env, { baked: seam.baked, waits });
@@ -200,42 +202,28 @@ export function materialize(input: unknown, args: LaunchArgs, env: ValidateEnv):
     }
   }
 
-  // A profile that the run context fills from a value a check made up: nobody chose that name, so nobody knows it.
-  // Read before the binding: after it the reference is gone and only the made-up name is left.
-  const guessedKeys = args.guessedKeys ?? [];
-  const guessedSteps = guessedKeys.length === 0 ? [] : nodesOf(concrete).flatMap((n) => {
-    const text = n["profile"];
-    return isStr(text) && [...text.matchAll(RUN_REF)].some(([, key]) => guessedKeys.includes(key ?? "")) ? [String(n["id"])] : [];
-  });
-
-  // Nobody reads a made-up name in a refusal: where the harness serves no profile, the text as it is written is what it refuses.
-  if (guessedSteps.length > 0) {
-    const early = routeNodes(structuredClone(concrete), env, { filled: false });
-    if (!early.ok) return fail(graphInvalid(early.errors));
-  }
-
   if (args.everyText !== undefined) delete concrete["run_context"];
   if (binding !== undefined) {
-    const bound = bindRunContext(concrete, binding, args.everyText);
+    const bound = bindRunContext(concrete, binding, args);
     if ("refusal" in bound) return fail(beforeAsking(concrete, env, bound.refusal, args.everyText));
     concrete = bound.graph;
     if (args.everyText !== undefined) {
       // The rules hold for what the texts say now.
-      const after = judge(concrete, env, { authored: false, baked: concrete });
+      const after = judge(concrete, env, { authored: false, baked: concrete, waits: stillWaits });
       if (!after.ok) return fail(graphInvalid(after.errors));
       judged = after;
     }
   }
 
   // Filling is behind us whether or not a binding came: a bead_close ref still standing was given no value.
-  const closes = nodesOf(concrete).flatMap((n) => beadCloseErrors(n, env.serves?.bead_close === true));
+  const closes = nodesOf(concrete).flatMap((n) => beadCloseErrors(n, (text) => env.serves?.bead_close === true && !isGuess(text)));
   if (closes.length > 0) return fail(beforeAsking(concrete, env, graphInvalid(some(closes)), args.everyText));
 
   // After filling, so a profile a run context names is judged by what it came out as.
-  const routed = routeNodes(concrete, env, { guessed: guessedSteps });
+  const routed = routeNodes(concrete, env, isGuess);
   if (!routed.ok) return fail(graphInvalid(routed.errors));
 
-  for (const refusal of [unboundArgvRefs(concrete), unservedKeys(concrete, env), reworkRefusal(concrete)]) {
+  for (const refusal of [unboundArgvRefs(concrete, stillWaits), unservedKeys(concrete, env), reworkRefusal(concrete)]) {
     if (refusal !== null) return fail(refusal);
   }
 
@@ -247,7 +235,6 @@ export function materialize(input: unknown, args: LaunchArgs, env: ValidateEnv):
     graph: concrete,
     programs: judged.programs,
     bindings: stamped,
-    ...(guessedSteps.length === 0 ? {} : { guessedSteps }),
   };
 }
 
@@ -274,7 +261,7 @@ type Seam = { readonly graph: MutableJsonObject; readonly baked: MutableJsonObje
 
 /** The contract resolved into the effective binding and the seam-free graph, with EVERY violation in
  *  one refusal, in order: unknown keys, the declared ones, materialization, totality on the final graph. */
-function resolveParams(graph: MutableJsonObject, told: RunContextTold | undefined, env: ValidateEnv, every: LaunchArgs["everyText"]): Seam {
+function resolveParams(graph: MutableJsonObject, told: RunContextTold | undefined, env: ValidateEnv, { everyText: every, guessedKeys = [] }: LaunchArgs): Seam {
   if (told?.kind === "seed") {
     return { refusal: violationRefusal([{ slot: "run_context", msg: "a seed (string) binding cannot satisfy a params contract — pass a map" }]) };
   }
@@ -382,7 +369,7 @@ function resolveParams(graph: MutableJsonObject, told: RunContextTold | undefine
   for (const slot of Object.keys(params).sort()) {
     const d = obj(params[slot]) ?? {};
     if (Object.hasOwn(eff, slot)) {
-      if (!finalRefs.has(slot) && !(d["kind"] === "tune" && gateParams.has(slot))) {
+      if (!finalRefs.has(slot) && !(d["kind"] === "tune" && gateParams.has(slot)) && !guessedKeys.includes(slot)) {
         flag(slot, "value supplied but the launched graph never binds it (the where/by materialization removed its only reference) — a bound value must be built");
       }
     } else if (d["kind"] === "pin" && finalRefs.has(slot)) {
@@ -438,9 +425,9 @@ const filledKeys = (graph: JsonObject, every: LaunchArgs["everyText"]): Set<stri
   filledEntries(node, fillsAll(String(node["id"]), every)).flatMap(({ text }) => [...text.matchAll(RUN_REF)].map(([, key = ""]) => key))));
 
 /** A seed appends to every first-wave agent and may not leave a reference dangling; a map substitutes once over
- *  the surface its launch fills and never re-interpolates. `every` names the nodes whose every operative text a
+ *  the surface its launch fills and never re-interpolates. `everyText` names the nodes whose every operative text a
  *  saved graph fills, besides the render surface every launch fills. */
-function bindRunContext(graph: MutableJsonObject, told: RunContextTold, every: true | readonly string[] | undefined): Bound {
+function bindRunContext(graph: MutableJsonObject, told: RunContextTold, { everyText: every, guessedKeys = [] }: LaunchArgs): Bound {
   const nodes = nodesOf(graph);
   const bad = (msg: string): Bound => ({ refusal: single("run_context_binding", msg, "run_context") });
 
@@ -495,6 +482,7 @@ function bindRunContext(graph: MutableJsonObject, told: RunContextTold, every: t
       if (!RUN_KEY_OK.test(key)) throw new BindingError(`run_context malformed reference ${pyRepr(whole)}`);
       const value = binding[key];
       if (value === undefined) throw new BindingError(`run_context missing key ${pyRepr(key)} for ${pyRepr(whole)}`);
+      if (guessedKeys.includes(key)) return whole;
       used.add(key);
       return value;
     });
@@ -520,9 +508,9 @@ function bindRunContext(graph: MutableJsonObject, told: RunContextTold, every: t
 
 class BindingError extends Error {}
 
-function firstRef(node: MutableJsonObject, role: "render" | "argv"): readonly [string, string] | null {
+function firstRef(node: MutableJsonObject, role: "render" | "argv", skip: (text: string) => boolean = () => false): readonly [string, string] | null {
   for (const entry of operativeEntries(node)) {
-    if (entry.role !== role) continue;
+    if (entry.role !== role || skip(entry.text)) continue;
     const key = firstRunKey(entry.text);
     if (key !== null) return [entry.field, key];
   }
@@ -530,17 +518,15 @@ function firstRef(node: MutableJsonObject, role: "render" | "argv"): readonly [s
 }
 
 /** A `{run.KEY}` that is still in an argv element, in a graph file or out of a value, would reach the machine as
- *  a literal token — refused naming the node and field. `every` is the launch's: a check of a step it fills is
- *  left for after the fill. */
-function unboundArgvRefs(graph: MutableJsonObject, every?: LaunchArgs["everyText"]): LaunchRefusal | null {
+ *  a literal token — refused naming the node and field. One that `waits` for its value is left alone. */
+function unboundArgvRefs(graph: MutableJsonObject, waits: (step: string, text: string) => boolean): LaunchRefusal | null {
   const why = "run_context fills a check's argv only in a saved graph, and leaves a value that holds a reference as it is; "
     + "write the value into the argv element literally (or hand it to the probe through a file); "
     + "refused before any write or spawn";
   for (const node of nodesOf(graph)) {
-    if (fillsAll(String(node["id"]), every)) continue;
-    const hit = firstRef(node, "argv");
-    if (hit === null) continue;
     const id = String(node["id"]);
+    const hit = firstRef(node, "argv", (text) => waits(id, text));
+    if (hit === null) continue;
     // The field label is the path with its index bracketed; the carrier is that label with the
     // trailing index stripped off.
     const carrier = hit[0].replace(/\[\d+\]$/, "");

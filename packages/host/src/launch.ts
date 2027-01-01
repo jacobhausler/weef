@@ -182,11 +182,10 @@ export const judged = (source: Source, launch: Launch, dir = join(runsRoot(), "n
   }, { nowMs: Date.now(), draw: Math.random, files: localFiles(runDir), seats: [], ...(unkept === undefined ? {} : { unkept }) });
   if ("refused" in made) return yield* Effect.fail(refusedBy(made.refused, source.inner));
   yield* refuseUnserved(adapter, made.run.launch.graph, made.run.launch.model);
-  // The adapter would look into the home of a profile that a check made up.
+  // The adapter would look into the home of a profile, and a check that nobody gave values to knows none for a `{run.KEY}`.
   const nodes = made.run.launch.graph["nodes"] as readonly Json[];
-  const guessed = new Set(made.guessedSteps ?? []);
-  const leftOut = nodes.filter((node) => guessed.has(String(node["id"])));
-  yield* refuseJudged(adapter, { ...made.run.launch.graph, nodes: nodes.filter((node) => !guessed.has(String(node["id"]))) } as Run["launch"]["graph"], { home, runDir, starts: () => true, isQuiet: true });
+  const leftOut = nodes.filter(({ profile }) => typeof profile === "string" && profile.includes("{run."));
+  yield* refuseJudged(adapter, { ...made.run.launch.graph, nodes: nodes.filter((node) => !leftOut.includes(node)) } as Run["launch"]["graph"], { home, runDir, starts: () => true, isQuiet: true });
   const params = isObject(source.graph) ? paramsOf(source.graph, undefined) : {};
   const unused = isObject(values) ? Object.keys(values).filter((key) => !Object.hasOwn(params, key)) : [];
   const now = view(made.run);
@@ -199,7 +198,7 @@ export const judged = (source: Source, launch: Launch, dir = join(runsRoot(), "n
       ...(absent === undefined ? [] : [absent]),
       ...source.notes, ...(unused.length === 0 ? [] : [`values: no text of the graph uses ${unused.join(", ")}`]),
       // The steps the adapter would look into the home of were left out of its judge, and their other harness checks did not run.
-      ...(adapter.judge === undefined ? [] : leftOut.map((node) => `step '${String(node["id"])}' was not judged by the harness: its profile '${String(node["profile"])}' came from a value nobody gave`)),
+      ...(adapter.judge === undefined ? [] : leftOut.map((node) => `step '${String(node["id"])}' was not judged by the harness: nobody gave a value for its profile '${String(node["profile"])}'`)),
       ...made.warnings.map((row) => typeof row === "string" ? row : wordsOf(row)), ...(now.state === "over" ? [`the run is over as soon as it starts: ${now.why}${said === undefined ? "" : `: ${said}`}`] : []),
     ],
   };
