@@ -106,14 +106,17 @@ export function isCaught(node: Node | undefined, nodes: readonly Node[]): boolea
   return named === "skip" || (named !== id && nodes.some((each) => each.id === named && each.type === "agent") && !waitersOn([named], nodes).has(id));
 }
 
-/** What a consolidate step behind a fan-out that is over still waits for; it begins once that is nothing. A failure that
- *  `on_fail` will catch is a skip that is still to come, whatever became of the steps before it. */
+/** What a consolidate step behind a fan-out that is over still waits for; it begins once that is nothing. */
 export function stillToCome(node: Node, nodes: readonly Node[], states: ReadonlyMap<NodeId, ReadStatus>): readonly NodeId[] {
   const then = new Map(states);
   const open = nodes.map((each): Node => {
-    if (states.get(each.id) !== "failed" || !isCaught(each, nodes)) return each;
-    then.set(each.id, "pending");
-    return { ...each, after: [] };
+    // A failure that `on_fail` will catch is a skip that is still to come, whatever became of the steps before it.
+    if (states.get(each.id) === "failed" && isCaught(each, nodes)) {
+      then.set(each.id, "pending");
+      return { ...each, after: [] };
+    }
+    // Another consolidate step comes with its fan-out, whatever became of the steps beside that.
+    return each.type === "agent" && each.consolidate !== undefined ? { ...each, after: [each.consolidate.from], order_only: [] } : each;
   });
   return releaseLaw(open, then).toCome(node);
 }

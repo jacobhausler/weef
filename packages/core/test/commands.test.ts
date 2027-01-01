@@ -729,6 +729,22 @@ test("a consolidate step that starts over waits for what a caught failure lets r
   }
 });
 
+test("a consolidate step that starts over waits for another one that runs again with its fan-out, whatever failed beside that", () => {
+  const fan = (id: string): JsonObject => ({ id, type: "agent", goal: "do {item}", fanout: { goal: "do {item}", items: ["p"] } });
+  const world = new World({ name: "fold", nodes: [
+    fan("one"), agent("dead"), agent("first", { after: ["one", "dead"], consolidate: { from: "one", batch: 1 } }),
+    fan("two"), agent("fold", { after: ["two", "first"], consolidate: { from: "two", batch: 1 } }),
+  ], result: "fold" });
+  world.end("dead#0", "dies").end("one#0").end("first#1").end("two#0").end("fold#1");
+  world.amend((graph) => { goalOf(graph, "one", "another"); }, ["first", "fold"]);
+  assert.deepEqual(world.atWork, ["one#0@1"]);
+  world.end("one#0@1");
+  assert.deepEqual(world.atWork, ["first#1@1"]);
+  world.end("first#1@1");
+  assert.deepEqual(world.atWork, ["fold#1@1"]);
+  assert.match(world.sent.at(-1)?.text ?? "", /"consolidated": 1/u, "the batch was asked without what the step before it says");
+});
+
 test("the view names for a consolidate step that starts over only the steps that it waits for", () => {
   const world = new World({ name: "fold", nodes: [
     { id: "fan", type: "agent", goal: "do {item}", fanout: { goal: "do {item}", items: ["p", "q"], quorum_mode: "all" } },
