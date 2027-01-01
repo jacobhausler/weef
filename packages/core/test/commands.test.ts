@@ -686,6 +686,24 @@ test("a consolidate step that starts over waits for what a caught failure lets r
   }
 });
 
+test("the view names for a consolidate step that starts over only the steps that it waits for", () => {
+  const world = new World({ name: "fold", nodes: [
+    { id: "fan", type: "agent", goal: "do {item}", fanout: { goal: "do {item}", items: ["p", "q"], quorum_mode: "all" } },
+    agent("a"), agent("b"), agent("slow"), agent("behind", { after: ["a", "slow"], order_only: ["slow"] }),
+    agent("fold", { after: ["fan", "a", "b", "behind"], consolidate: { from: "fan", batch: 2 } }),
+  ], result: "fold" });
+  const waits = (): unknown => { const step = world.view.steps.find(({ id }) => id === "fold"); return step?.state === "pending" && [...step.waitsFor].sort(); };
+  world.end("fan#0").end("fan#1").end("fold#1", "dies").end("a#0", "dies").end("b#0", "dies").end("slow#0", "dies");
+  world.tell({ do: "retry", whole: true });
+  assert.deepEqual([[...world.atWork].sort(), waits()], [["a#0@1", "b#0@1", "slow#0@1"], ["a", "b", "behind"]]);
+  world.end("a#0@1", "dies");
+  assert.deepEqual([world.atWork, waits()], [["b#0@1", "slow#0@1"], ["b", "slow"]], "a step that failed for good, or that can never run, is waited for");
+  world.end("slow#0@1");
+  assert.deepEqual([world.atWork, waits()], [["b#0@1"], ["b"]]);
+  world.end("b#0@1");
+  assert.deepEqual(world.atWork, ["fold#1@1"]);
+});
+
 /** What a fan-out promises, and what becomes of that once it is over. Some of its items have no answer: the quorum or the budget was there first. */
 const ENDED: readonly { readonly what: string; readonly fan: JsonObject; readonly budget?: number; readonly since: (world: World) => void }[] = [
   { what: "a file it left that a later step has moved", fan: { effects: [{ file: "out/parts.md" }] }, since: ({ files }) => { delete files["out/parts.md"]; } },
