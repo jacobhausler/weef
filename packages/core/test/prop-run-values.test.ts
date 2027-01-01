@@ -128,7 +128,7 @@ function makeCase(seed: number, at: number): { readonly graph: JsonObject; reado
   const shared = text();
   graph["defaults"] = { context: shared };
   for (const node of nodes) if (node["type"] === "agent" && node["context"] === undefined) {
-    const own = alike.pick([undefined, text(), shared, `${shared}${text()}`, `${fill(shared, both)}${alike.pick(["", " "])}${text()}`]);
+    const own = alike.pick([undefined, text(), shared, `${shared}${text()}`, `${fill(shared, both)}${alike.pick(["", " ", "s", "\u0301"])}${text()}`]);
     if (own !== undefined) node["context"] = own;
   }
   for (const [key, value] of Object.entries(both)) if (JSON.stringify(graph).includes(ref(key))) put(key, value, "context");
