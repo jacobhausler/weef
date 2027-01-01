@@ -61,6 +61,7 @@ import { DoorFault } from "./grammar/errors.ts";
 import type { GraphWarning } from "./grammar/errors.ts";
 import type { JsonObject, JsonValue, NodeId } from "./grammar/types.ts";
 import { toGraph } from "./grammar/parse.ts";
+import { nodeId } from "./grammar/wire.ts";
 import { DEFAULT_RESTART_LIMIT, materialize, type LaunchArgs, type LaunchRefusal } from "./launch.ts";
 
 /** Which start of its key a child is: the run's `revision` then, unless that was none. */
@@ -444,6 +445,8 @@ function agentNext(run: Run, key: string, child: AgentChild, seen: Seen, { nowMs
     launch: child.launch, nowMs, files, draw: draw(), restartLimit: restartLimit ?? Number.POSITIVE_INFINITY,
     seated: seats === undefined || seats.includes(lifeOf(key, child)),
     resumes: () => resumes?.(lifeOf(key, child)) ?? (told?.turns ?? []).some((turn) => turn.role === "assistant"),
+    ...(child.note === undefined ? {} : { noted: child.note }),
+    draining: run.wave.drain[nodeId(key.slice(0, key.lastIndexOf("#")))] !== undefined,
   });
   if (move.kind === "settled") {
     const { settled, cutAtMs } = move;

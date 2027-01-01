@@ -44,14 +44,14 @@ test("a wall with a command open is re-driven in the same Hermes session, and th
   assert.equal(prompts.length, 2, JSON.stringify(prompts));
   const note = prompts[1] as string;
   for (const said of [
-    "The last round ended early: timeout after 1s (declared 1s, died at effective 1s).",
+    "The last round ended early: timeout after 1s.",
     "You have 1s again.",
     "Do not start over: continue from where you were.",
   ]) assert.ok(note.includes(said), `${JSON.stringify(said)} is missing: ${note}`);
-  assert.ok(!note.includes("Write the note."), note);
+  assert.ok(note.includes("\n\nWrite the note."), `the whole task follows the note: ${note}`);
 });
 
-test("a wall re-drive after a retry goes on in the same session and does not repeat the task", async () => {
+test("a wall re-drive after a retry goes on in the same session, and the whole task follows the note", async () => {
   const at = weef(
     [{ id: "a", type: "agent", goal: "Write the note.", timeout: 2, retry: { transient: 0 } }],
     { "a#0": { error: "HTTP 503: no healthy upstream" }, "a#0@1": [{ sleep_before: 30 }, { answer: { ok: true } }] },
@@ -73,15 +73,15 @@ test("a wall re-drive after a retry goes on in the same session and does not rep
   const prompts = at.sessions().find(({ prompts: said }) => said.length === 2)?.prompts ?? assert.fail(JSON.stringify(at.sessions()));
   const redo = prompts[1] as string;
   for (const said of [
-    "The last round ended early: timeout after 2s (declared 2s, died at effective 2s).",
+    "The last round ended early: timeout after 2s.",
     "You have 2s again.",
     "Do not start over: continue from where you were.",
   ]) assert.ok(redo.includes(said), `${JSON.stringify(said)} is missing: ${redo}`);
-  assert.ok(!redo.includes("Write the note."), redo);
+  assert.ok(redo.includes("\n\nWrite the note."), `the whole task follows the note: ${redo}`);
   assert.ok(!redo.includes("This is a new session"), redo);
 });
 
-for (const error of ["connection error.", "HTTP 529: Overloaded"]) test(`a tool result and then "${error}" wakes a note, not an identical free retry`, async () => {
+for (const [error, end] of [["connection error.", "model error"], ["HTTP 529: Overloaded", "model error, code 529"]] as const) test(`a tool result and then "${error}" wakes a note, not an identical free retry`, async () => {
   const at = weef(
     [{ id: "a", type: "agent", goal: "Write the note.", timeout: 20 }],
     { a: [{ sleep_before: 0.1, error, spend_tokens: 100 }, { answer: { ok: true } }] },
@@ -93,13 +93,14 @@ for (const error of ["connection error.", "HTTP 529: Overloaded"]) test(`a tool 
   const [first = "", second = ""] = prompts;
   assert.notEqual(second, first, "the retry says why it is asked again");
   for (const said of [
-    `The last round ended early: model error: ${error}`,
+    `The last round ended early: ${end}.`,
     "s left.",
     "Do not start over: continue from where you were.",
   ]) {
     assert.ok(second.includes(said), `${JSON.stringify(said)} is missing: ${second}`);
   }
-  assert.ok(!second.includes("Write the note."), second);
+  assert.doesNotMatch(second, /HTTP 529|Overloaded/u, `the provider's words are not in the prompt: ${second}`);
+  assert.ok(second.includes("\n\nWrite the note."), `the whole task follows the note: ${second}`);
   assert.deepEqual(logOf(at.script).map(({ resumed }) => resumed), [false, true], "the retry goes on in the same session");
 });
 

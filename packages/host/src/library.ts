@@ -39,7 +39,7 @@ export function turnLimitWarning(graph: Json): string | undefined {
   const named = [...(defaults ? ["defaults"] : []), ...steps.slice(0, 5)];
   const extra = Math.max(0, steps.length - 5);
   const where = `${named.join(", ")}${extra === 0 ? "" : ` and ${String(extra)} more`}`;
-  return `max_turns: set on ${where}. weef holds an agent to it: at the limit the agent is told in the same session that it has reached its limit and has as many turns again, not the task once more; that happens as often as retry.bounded says, and then its step ends with cap_exhausted and the steps that need it do not start`;
+  return `max_turns: set on ${where}. weef holds an agent to it: at the limit the agent is told in the same session that it has reached its limit and has as many turns again, and its task follows the note; that happens as often as retry.bounded says, and then its step ends with cap_exhausted and the steps that need it do not start`;
 }
 
 export type Entry = { readonly graph: Json; readonly meta: Json };

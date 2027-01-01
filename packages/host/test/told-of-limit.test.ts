@@ -76,11 +76,11 @@ test("a wall with a command open is re-driven in the same session with a note th
   assert.equal(at.names.length, 2);
   const second = at.promptOf("2");
   for (const said of [
-    "The last round ended early: timeout after 2s (declared 2s, died at effective 2s).",
+    "The last round ended early: timeout after 2s.",
     "You have 2s again.",
     "Do not start over: continue from where you were.",
   ]) assert.ok(second.includes(said), `${JSON.stringify(said)} is missing: ${second}`);
-  assert.ok(!second.includes("Write the note."), second);
+  assert.ok(second.includes("\n\nWrite the note."), `the whole task follows the note: ${second}`);
   assert.equal(at.sessionOf(at.names[0] as string), at.sessionOf(at.names[1] as string), "the second round goes on in the same session");
 });
 
@@ -92,7 +92,7 @@ test("when the second wall falls too the step ends there", async (t) => {
   t.after(() => rmSync(at.dir, { recursive: true, force: true }));
   assert.deepEqual([at.waited.code, at.record["status"], at.record["error_class"], at.record["attempts"]], [1, "failed", "timeout", 2], JSON.stringify(at.record));
   assert.equal(at.names.length, 2);
-  assert.ok(at.promptOf("2").includes("The last round ended early: timeout after 1s (declared 1s, died at effective 1s)."), at.promptOf("2"));
+  assert.ok(at.promptOf("2").includes("The last round ended early: timeout after 1s."), at.promptOf("2"));
 });
 
 test("a harness that cannot resume gets a new session that names its folder and its files", async (t) => {
@@ -113,7 +113,7 @@ test("a harness that cannot resume gets a new session that names its folder and 
   assert.deepEqual([at.waited.code, at.record["status"], at.record["attempts"]], [0, "done", 2], JSON.stringify(at.record));
   const second = at.promptOf("2");
   const { workDir } = at.jsonOf("1").launch;
-  for (const said of ["This is a new session", `Your working directory is ${workDir}`, "1 file", "Write the note.", "The last round ended early: timeout after 2s (declared 2s, died at effective 2s)."]) {
+  for (const said of ["This is a new session", `Your working directory is ${workDir}`, "1 file", "Write the note.", "The last round ended early: timeout after 2s."]) {
     assert.ok(second.includes(said), `${JSON.stringify(said)} is missing: ${second}`);
   }
   assert.ok(second.startsWith("One rule of the step.\n\n"), `the step's rule comes first: ${second}`);
@@ -137,7 +137,7 @@ test("an agent whose program exited is told the code, and nothing that the progr
     t.after(() => rmSync(at.dir, { recursive: true, force: true }));
     assert.equal(at.names.length, 2, JSON.stringify([entry, at.record]));
     const second = at.promptOf("2");
-    assert.ok(second.includes("The last round ended early: child exited rc=1. You have"), second);
+    assert.ok(second.includes("The last round ended early: exit code 1. You have"), second);
     assert.doesNotMatch(second, /API_KEY|gf-secret-note|onnection error|<invoke|Deprecation/u);
   }
 });

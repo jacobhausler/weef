@@ -306,9 +306,17 @@ export default test<Act, undefined, { child: typeof child }>({
     assert(spent("restart") <= CAP.restart, "restart-cap", `resumed too often: ${story}`);
     assert(spent("correction") <= CAP.correction, "corrected-once", `corrected too often: ${story}`);
     assert(spent("none") === 0, "billed-is-not-free", `a death the provider billed was asked again without tool progress: ${story}`);
-    assert(asks.every((ask) => (ask.rung === "opening" || (ask.rung === "transient" && !ask.note.startsWith("The last round ended early")) || (ask.rung === "restart" && !ask.did))
-      ? ask.note === prompt
-      : ask.note !== prompt), "asked-what-is-owed", `the wrong prompt: ${story}`);
+    // A note names the end that cut the work off: every bounded re-drive, and every round that worked or that the last
+    // prompt's note still stands for. Anything else is the task, as it stands, or a correction.
+    const isNote = (text: string): boolean => text.startsWith("The last round ended early: ");
+    let noted = false;
+    asks.forEach((ask) => {
+      if (ask.rung === "opening" || ask.rung === "none") assert(ask.note === prompt, "asked-what-is-owed", `the wrong prompt: ${story}`);
+      else if (ask.rung === "correction") assert(ask.note !== prompt && !isNote(ask.note), "asked-what-is-owed", `the wrong prompt: ${story}`);
+      else assert(ask.rung === "bounded" || ask.did || noted ? isNote(ask.note) : ask.note === prompt,
+        "asked-what-is-owed", `the wrong prompt (${ask.rung}): ${story}`);
+      noted = isNote(ask.note);
+    });
     assert(asks.every((ask) => ask.rung !== "bounded" || (ask.note.includes("again") && ask.note.includes("Do not start over"))),
       "bounded-says-why", `a bounded re-drive did not say why it was asked again: ${story}`);
     assert(asks.every((ask) => ask.rung !== "restart" || !ask.did || (ask.note.includes("interrupted") && ask.note.includes("Do not start over"))),

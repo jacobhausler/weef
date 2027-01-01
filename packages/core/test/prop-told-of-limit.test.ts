@@ -1,6 +1,6 @@
-// Over generated deaths: the next prompt of an agent that is asked again quotes the error the record gives for
-// the round that ended, says how much time it has, and tells it to go on exactly when its session goes on; a new
-// session names its folder and only the number of files in it; a round that did nothing gets the first prompt again.
+// Over generated deaths: the next prompt of an agent that is asked again names the kind of the end and its code, says how
+// much time it has when the prompt goes out, tells a new session its folder and how many files are in it, and always
+// carries the whole task; a round that did nothing gets the first prompt again.
 import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -54,35 +54,30 @@ function onlyPrompt(run: Run): Prompt {
 
 const countText = (n: number): string => (n === 0 ? "no files" : `${String(n)} file${n === 1 ? "" : "s"}`);
 
-/** The record's own words for the end, written apart from the engine. */
-function errorOf(c: Case): string {
+/** The phrase the note names the end by, written apart from the engine. */
+function endOf(c: Case): string {
   switch (c.cause) {
     case "wall":
-      return `timeout after ${String(c.wallS)}s (declared ${String(c.wallS)}s, died at effective ${String(c.wallS)}s)`;
+      return `timeout after ${String(c.wallS)}s`;
     case "turns":
-      return `child died at the turn cap after ${String(c.turnsLimit)} turns`;
+      return `turn limit after ${String(c.turnsLimit)} turns, and as many again; finish with what you have and give your answer`;
     case "cap":
     case "tool-limit":
-      return "child exited rc=1";
+      return "exit code 1";
     case "transport":
-      return "model error: service unavailable";
+      return "model error, code 503";
     case "throttle":
-      return "model error: rate limit reached, try again in 12s";
+      return "model error, code 429";
     case "malformed":
-      return "child exited rc=1";
+      return "exit code 1";
     case "interrupted":
     case "interrupted-idle":
     case "placeholder":
-      return "child interrupted: killed";
+      return "interrupted";
   }
 }
 
-/** A turn-limit death in a session that goes on keeps the short prompt that names the same turn budget again. */
-const turnLimitText = (turns: number): string =>
-  `You have reached your limit of ${String(turns)} turns. You have as many again. `
-  + "Do not start over. Finish with what you have and give your answer.";
-
-test("a re-driven agent quotes the record, its time, and where to go on", () => {
+test("a re-driven agent names the end, its time and where to go on, and carries the whole task", () => {
   const runDir = mkdtempSync(join(tmpdir(), "weef-prop-told-"));
   const seen: Record<string, number> = {};
   for (let seed = 1; seed <= 140; seed += 1) {
@@ -134,35 +129,25 @@ test("a re-driven agent quotes the record, its time, and where to go on", () => 
     }
     const second = onlyPrompt(secondRun);
     assert.notEqual(second.id, first.id, label);
-    const keepsTurnPrompt = c.cause === "turns" && c.resumes;
-    if (keepsTurnPrompt) {
-      assert.ok(second.text.startsWith(turnLimitText(c.turnsLimit)), `${label}: ${second.text}`);
-      assert.ok(!second.text.includes("The last round ended early"), label);
-    } else {
-      const error = errorOf(c);
-      assert.ok(second.text.startsWith(`The last round ended early: ${error}${/[.!?]$/u.test(error) ? "" : "."} `), `${label}: ${second.text}`);
-      for (const other of CAUSES.filter((one) => one !== c.cause)) {
-        const text = other === "turns" || other === "interrupted-idle" || other === "placeholder" ? undefined : errorOf({ ...c, cause: other });
-        if (text !== undefined && text !== error) assert.ok(!second.text.includes(text), `${label}: another cause is quoted (${text}): ${second.text}`);
-      }
+    const end = endOf(c);
+    assert.ok(second.text.startsWith(`The last round ended early: ${end}. `), `${label}: ${second.text}`);
+    for (const other of CAUSES.filter((one) => one !== c.cause)) {
+      const text = other === "interrupted-idle" || other === "placeholder" || other === "interrupted" ? undefined : endOf({ ...c, cause: other });
+      if (text !== undefined && text !== end) assert.ok(!second.text.includes(text), `${label}: another end is named (${text}): ${second.text}`);
     }
     const time = c.cause === "interrupted"
       ? wallMs - 1000 < 1000 ? "You have less than a second left." : `You have ${String(Math.floor((wallMs - 1000) / 1000))}s left.`
       : `You have ${String(c.wallS)}s again.`;
-    if (!keepsTurnPrompt) assert.ok(second.text.includes(time), `${label}: ${JSON.stringify(time)} is missing: ${second.text}`);
+    assert.ok(second.text.includes(time), `${label}: ${JSON.stringify(time)} is missing: ${second.text}`);
     if (c.resumes) {
-      const where = keepsTurnPrompt
-        ? "Do not start over. Finish with what you have and give your answer."
-        : "Do not start over: continue from where you were.";
-      assert.ok(second.text.includes(where), `${label}: ${JSON.stringify(where)} is missing: ${second.text}`);
+      assert.ok(second.text.includes("Do not start over: continue from where you were."), `${label}: ${second.text}`);
       assert.ok(!second.text.includes("This is a new session"), label);
-      assert.ok(!second.text.includes(GOAL), `${label}: a session that goes on is not sent the task again`);
     } else {
       const where = `This is a new session: your working directory is ${first.launch.workDir}, and it holds ${countText(c.files)} from the attempt so far.`;
       assert.ok(second.text.includes(where), `${label}: ${JSON.stringify(where)} is missing: ${second.text}`);
-      assert.ok(second.text.endsWith(`\n\n${first.text}`), `${label}: a new session carries the whole task`);
       assert.ok(!second.text.includes("Do not start over"), `${label}: a new session is told to carry on`);
     }
+    assert.ok(second.text.endsWith(`\n\n${first.text}`), `${label}: the whole task follows the note`);
     assert.ok(!second.text.includes("secret file"), `file content never goes into the prompt: ${second.text}`);
     assert.doesNotMatch(second.text, /Error code|<invoke/u, `${label}: what a program printed never goes into the prompt`);
     if (c.cause === "interrupted") {
