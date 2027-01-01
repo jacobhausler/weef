@@ -13,6 +13,8 @@ weef reads graphs written for hermes-workflows. This page compares weef with her
 - A step may name a `profile` only where the harness has that profile: the Hermes adapter offers the profiles that take work from the home, and other harnesses refuse the step. hermes-workflows reads profiles from `HERMES_HOME` itself.
 - A dotted path such as `a.b.x` resolves to the longest matching step id, and one that fits two steps is refused at the door naming both. hermes-workflows cuts at the first dot, so it reads step `a` even where `a.b` was meant.
 - A gate check whose `wait_s` is 3600 seconds or more and that names no `timeout_s` is refused at the door: `timeout_s` defaults to 3600, so the first check would come at or after the deadline (the refusal says to write a `timeout_s` above `wait_s`, or to lower `wait_s` at the 86400 cap). hermes-workflows accepts it and the check never runs.
+- The `defaults` of a graph and the presets of a `shape` are applied after `where` and `by` have chosen, so a step whose `by` case sets `shape: recon` gets 2400 s and 100 turns. hermes-workflows applies them before, and the step keeps the limits it had without the case.
+- A saved graph fills a `{run.KEY}` in a gate's `default_option` as it does in the `options`. hermes-workflows leaves it as it is written, so after the fill it is none of the options.
 
 ## How a run goes
 
