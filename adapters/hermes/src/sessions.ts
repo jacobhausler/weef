@@ -65,16 +65,16 @@ export function billsOf(home: string, sessions: readonly string[]): ReadonlyMap<
 const RESTATED = "[STILL IN PROGRESS — this is the active request";
 
 /** The messages that were said to this session, in their order, each with whether a reply of the model came after it, or nothing when the
- *  books cannot be read. A request that is said once more counts only when a reply came after that too: the agent had it before. And a live
- *  text is its `content` alone, as its `api_content` can say older ones once more. */
+ *  books cannot be read. One without a reply ends where it says older requests once more, as the agent had those before. That can be behind
+ *  a summary, or in `api_content` alone. */
 export function readIn(session: string, home: string): readonly { readonly text: string; readonly replied: boolean }[] | undefined {
   let db: DatabaseSync | undefined;
   try {
     db = opened(join(home, "state.db"));
-    return db?.prepare(`SELECT COALESCE(content, '') || CASE WHEN content LIKE '%OUT-OF-BAND USER MESSAGE%' THEN '' ELSE char(10) || COALESCE(api_content, '') END AS text,
+    return db?.prepare(`SELECT COALESCE(content, '') || char(10) || COALESCE(api_content, '') AS text,
       id < (SELECT MAX(id) FROM messages WHERE session_id = ? AND role = 'assistant' AND (COALESCE(display_kind, '') = '' OR COALESCE(tool_calls, '') <> '')) AS replied
       FROM messages WHERE session_id = ? AND role = 'user' ORDER BY id`).all(session, session)
-      .map(({ text, replied }) => ({ text: String(text), replied: replied === 1 })).filter(({ text, replied }) => replied || !text.startsWith(RESTATED));
+      .map(({ text, replied }) => ({ text: replied === 1 ? String(text) : String(text).split(RESTATED, 1).join(""), replied: replied === 1 }));
   } catch { return undefined; } finally { db?.close(); }
 }
 

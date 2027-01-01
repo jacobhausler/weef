@@ -81,7 +81,7 @@ export type Talk = {
   readonly prompt: (to: Session, message: () => { readonly text: string; readonly id: string } | undefined, queue: boolean) => Promise<"taken" | "busy">;
   /** Hands a text to the turn that a session is in, which reads it before it goes on. */
   readonly steer: (to: Session, text: string) => Promise<void>;
-  /** The messages that were said to this session, in their order, each with whether a reply of the model came after it, and without one that
+  /** The messages that were said to this session, in their order, each with whether a reply of the model came after it, and without what
    *  the harness only said again to a model that had it; nothing when the harness cannot say. */
   readonly read?: (to: Session) => readonly { readonly text: string; readonly replied: boolean }[] | undefined;
   /** The chat that a session is of now, for a harness where a chat can go on in another session, and a session in another chat. Asked when

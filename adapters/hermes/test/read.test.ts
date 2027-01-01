@@ -56,7 +56,7 @@ test("readIn gives the messages in their order, each with whether a model reply 
   assert.deepEqual(isReplied(M(3, "cccccc")), [false], "no reply came after it");
   assert.deepEqual(readIn("other", dir), [], "another session has none of it");
   assert.deepEqual(readIn("c", dir)?.map(({ text, replied }) => [text.includes("SUMMARY"), replied]), [[false, true], [false, true], [false, true], [true, false]], "every copy is there, in its place");
-  assert.deepEqual([M(1, "aaaaaa"), M(2, "bbbbbb")].map((mark) => readIn("l", dir)?.findLast(({ text }) => text.includes(mark))?.replied), [true, false], "a live text is its own words alone");
+  assert.deepEqual([M(1, "aaaaaa"), M(2, "bbbbbb")].map((mark) => readIn("l", dir)?.findLast(({ text }) => text.includes(mark))?.replied), [true, false], "of a message that got no reply, what was only said once more does not count");
 });
 
 test("a live text is unknown without books, unread before the model replies and read after it", async (t: TestContext) => {
@@ -121,7 +121,11 @@ test("a text that a compaction restates for an agent that had it stays read, als
   for (let replies = 0; replies < 5; replies += 1) gateway.answer(session);
   gateway.say(session, "user", "[CONTEXT SUMMARY] The agent did a.");
   gateway.answer(session);
-  gateway.say(session, "user", `${AGAIN}\n${STEER(small.text)}`);
+  // The next compaction puts its summary in front of what the one before restated.
+  for (const summary of ["", "[CONTEXT SUMMARY] The agent did a, and more.\n\n--- END OF CONTEXT SUMMARY ---\n\n"]) {
+    gateway.say(session, "user", `${summary}${AGAIN}\n${STEER(small.text)}`);
+    assert.deepEqual(await unread(), [{ text: "and no colour", fate: "unread" }], JSON.stringify(summary));
+  }
   gateway.say(session, "assistant", "The request failed.", "failed_turn");
   assert.deepEqual(await unread(), [{ text: "and no colour", fate: "unread" }]);
   // Where nothing else of a text is left, a reply to that copy of it says enough.
