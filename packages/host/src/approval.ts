@@ -22,6 +22,8 @@ export type Allowed = {
   /** The names of all the variables it gets. */
   readonly env: readonly string[];
   readonly stdinSha256: string;
+  /** It is a check, and the yes to it named these variables in place of all there are. */
+  readonly named?: true;
 };
 
 const sha256 = (text: string): string => createHash("sha256").update(text).digest("hex");
@@ -61,6 +63,16 @@ export function idIn(graph: Run["launch"]["graph"], step: string): string | unde
 
 /** The variables that a command is to get and that are not set here. */
 export const unset = (names: readonly string[]): readonly string[] => names.filter((name) => name !== ALL && !GIVEN.includes(name) && process.env[name] === undefined);
+
+/** The names that somebody wrote beside a yes. What is no name is not repeated, because it may be a value. */
+export function namesIn(text: string): Result.Result<readonly string[], Refused> {
+  const names = text.split(",").map((name) => name.trim()).filter((name) => name !== "");
+  const wrong = names.findIndex((name) => !/^[A-Za-z_]\w*$/u.test(name));
+  if (wrong >= 0) return Result.fail(new Refused(`--approve-env takes names of variables, with a comma between two of them, and number ${String(wrong + 1)} of these is none. Nothing was written`));
+  const missing = unset(names);
+  if (missing.length > 0) return Result.fail(new Refused(`--approve-env names ${missing.join(", ")}, which is not set here. Set it and try again. Nothing was written`, 2, "exec_env_missing", { missing }));
+  return Result.succeed(names);
+}
 
 /** Nothing in an argument can pass for another one, or for the words around the command. */
 const quoted = (word: string): string => /^[\w@%+=:./-]+$/u.test(word) ? word : JSON.stringify(word);
@@ -104,5 +116,5 @@ export function allowedIn(
   if (open.length > 0) {
     return Result.fail(new Refused(`nobody has allowed this yet: ${open.map(({ asks }) => asks).join("; ")}. Nothing was written`, 2, NEEDED, { commands: open }));
   }
-  return Result.succeed(all.filter(({ id }) => ids.includes(id)).map((one) => env === undefined || one.check !== true ? allowedAs(one) : { ...allowedAs(one), env: variablesOf(env) }));
+  return Result.succeed(all.filter(({ id }) => ids.includes(id)).map((one) => env === undefined || one.check !== true ? allowedAs(one) : { ...allowedAs(one), env: variablesOf(env), named: true }));
 }

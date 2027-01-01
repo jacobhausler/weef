@@ -9,7 +9,7 @@ import * as Effect from "effect/Effect";
 import * as Result from "effect/Result";
 import type * as Scope from "effect/Scope";
 import { STORED_VERSION, UnreadableDocument, readRun, unreadableFrom, type Command, type Run } from "@weefco/weef-core";
-import { variablesOf, type Allowed } from "./approval.ts";
+import { ALL, variablesOf, type Allowed } from "./approval.ts";
 import { isObject } from "./json.ts";
 import { inRun, makeDir } from "./places.ts";
 import { Refused } from "./refused.ts";
@@ -54,8 +54,10 @@ export type Store = {
    *  has not. */
   readonly isSettled: () => boolean;
   readonly settle: () => void;
-  /** Leaves a command for the driver there is, or for the next one. Leaving it twice is harmless. */
-  readonly leave: (command: Command) => void;
+  /** Leaves a command for the driver there is, or for the next one. Leaving it twice is harmless. `allowed` are the commands that somebody
+   *  allows with it. A yes to a check counts once the run has done what it was told, and never when it refuses. A second yes to one can only
+   *  add variables. */
+  readonly leave: (command: Command, allowed?: readonly Allowed[]) => void;
   /** The commands that wait, in the order they came. */
   readonly waiting: () => readonly Command[];
   readonly isSent: (notice: string) => boolean;
@@ -70,8 +72,6 @@ export type Store = {
   /** Whether the conversation of a key has had a text. */
   readonly isHad: (text: number, key: string) => boolean;
   readonly markHad: (text: number, key: string) => void;
-  /** Keeps a yes to these commands, by their ids, with what a person was shown. A second yes to one can only add variables. */
-  readonly allow: (commands: readonly Allowed[]) => void;
   /** The names of the variables that a command is allowed, or nothing when nobody has allowed it. */
   readonly variablesFor: (id: string) => readonly string[] | undefined;
   /** Another number whenever another process has written since this store was opened. */
@@ -80,6 +80,12 @@ export type Store = {
 
 /** Raised by a change that an older build would misread. */
 const FORMAT = 2;
+/** The one of a run with a yes that names variables: weef 0.1.0 knows no such yes, and would give its check every variable. */
+const NAMED_FORMAT = 3;
+const isNamed = ({ named }: Allowed): boolean => named === true;
+/** What a command with such a yes is sent for, in the store. A driver of weef 0.1.0 that is at work looks at no format any more: it refuses
+ *  the command, and ends its sentence with this. */
+const FENCE = "none: an older weef drives this run, and would give the check every variable. End that driver, then use `weef tick` and send this again";
 
 const TABLES = `
 CREATE TABLE IF NOT EXISTS run (id INTEGER PRIMARY KEY CHECK (id = 1), document TEXT NOT NULL, settled INTEGER NOT NULL);
@@ -101,7 +107,7 @@ export function createStore(dir: string, about: About, run: Run, allowed: readon
     const db = new DatabaseSync(inRun(making).store);
     try {
       db.exec("PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; BEGIN IMMEDIATE");
-      db.exec(`${TABLES} PRAGMA user_version = ${String(FORMAT)}`);
+      db.exec(`${TABLES} PRAGMA user_version = ${String(allowed.some(isNamed) ? NAMED_FORMAT : FORMAT)}`);
       db.prepare("INSERT INTO about VALUES (1, ?)").run(JSON.stringify(about));
       db.prepare("INSERT INTO run VALUES (1, ?, 0)").run(JSON.stringify(run));
       for (const one of allowed) db.prepare("INSERT INTO allowed VALUES (?, ?) ON CONFLICT DO NOTHING").run(one.id, JSON.stringify(one));
@@ -162,9 +168,9 @@ function opened(dir: string, readOnly: boolean): Effect.Effect<DatabaseSync, Ref
         db = new DatabaseSync(target, { timeout: BUSY_MS, readOnly: mode !== "write" });
         if (mode === "write") db.exec("PRAGMA synchronous = FULL");
         const format = Number(db.prepare("PRAGMA user_version").get()?.["user_version"]);
-        if (format !== FORMAT) {
+        if (format !== FORMAT && format !== NAMED_FORMAT) {
           shut();
-          const why = format === 0 && statSync(file).size === 0 ? "is empty" : format === 0 ? "has no format of weef" : `is in format ${String(format)}, and this weef reads ${String(FORMAT)}`;
+          const why = format === 0 && statSync(file).size === 0 ? "is empty" : format === 0 ? "has no format of weef" : `is in format ${String(format)}, and this weef reads ${String(FORMAT)} and ${String(NAMED_FORMAT)}`;
           return Effect.fail(new Refused(`the store ${file} ${why}`));
         }
         // Both the document and what the run was started with are read by `load` and `about`, which must not fail later.
@@ -220,7 +226,14 @@ function storeOver(dir: string, db: DatabaseSync): Store {
     const row = allowed.get(id);
     return row === undefined ? undefined : (JSON.parse(String(row["body"])) as Allowed).env;
   };
-  const waiting = (): readonly Command[] => left.all().map((row) => JSON.parse(String(row["body"])) as Command);
+  const waiting = (): readonly (Command & { readonly allowed?: readonly Allowed[] })[] => left.all().map((row) => {
+    const { sentFor, ...command } = JSON.parse(String(row["body"])) as Command & { readonly sentFor?: number };
+    return String(command.revision) === FENCE ? { ...command, revision: sentFor } as Command : command;
+  });
+  const keepYes = (one: Allowed): void => {
+    if (isNamed(one)) db.exec(`PRAGMA user_version = ${String(NAMED_FORMAT)}`);
+    allow.run(one.id, JSON.stringify({ ...one, env: variablesOf([...(variablesFor(one.id) ?? []), ...one.env]) }));
+  };
   const load = (): Result.Result<Run | undefined, Refused> => {
     const row = read.get();
     if (row === undefined) return Result.succeed(undefined);
@@ -251,12 +264,24 @@ function storeOver(dir: string, db: DatabaseSync): Store {
     save: (run) => {
       atOnce(() => {
         write.run(JSON.stringify(run));
-        for (const { id } of waiting()) if (run.receipts?.[id] !== undefined) taken.run(id);
+        for (const { id, allowed: yes = [] } of waiting()) {
+          const receipt = run.receipts?.[id];
+          if (receipt === undefined) continue;
+          if (!("refused" in receipt)) yes.forEach(keepYes);
+          taken.run(id);
+        }
       });
     },
     isSettled: () => db.prepare("SELECT settled FROM run").get()?.["settled"] === 1,
     settle: () => { db.exec("UPDATE run SET settled = 1"); },
-    leave: (command) => { leave.run(command.id, JSON.stringify(command)); },
+    leave: (command, yes = []) => {
+      const checks = yes.filter((one) => isNamed(one) || one.env.includes(ALL));
+      atOnce(() => {
+        // The variables of an `exec` step are part of what its yes is to, so this one widens nothing, and a driver of weef 0.1.0 asks for it.
+        for (const one of yes) if (!checks.includes(one)) keepYes(one);
+        leave.run(command.id, JSON.stringify(checks.length === 0 ? command : { ...command, allowed: checks, ...(checks.some(isNamed) ? { revision: FENCE, sentFor: command.revision } : {}) }));
+      });
+    },
     waiting,
     isSent: (notice) => sent.get(notice) !== undefined,
     markSent: (notices) => { atOnce(() => { for (const notice of notices) mark.run(notice); }); },
@@ -273,9 +298,6 @@ function storeOver(dir: string, db: DatabaseSync): Store {
     },
     isHad: (text, key) => had.get(text, key) !== undefined,
     markHad: (text, key) => { have.run(text, key, "live"); },
-    allow: (commands) => {
-      atOnce(() => { for (const one of commands) allow.run(one.id, JSON.stringify({ ...one, env: variablesOf([...(variablesFor(one.id) ?? []), ...one.env]) })); });
-    },
     variablesFor,
     version: () => Number(version.get()?.["data_version"]),
   };

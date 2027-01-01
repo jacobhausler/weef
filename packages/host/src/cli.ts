@@ -6,7 +6,7 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Schema from "effect/Schema";
 import { parseGraph } from "@weefco/weef-core";
-import { NEEDED, type Yes } from "./approval.ts";
+import { namesIn, NEEDED, type Yes } from "./approval.ts";
 import { sessionThatAsks } from "./harnesses.ts";
 import { isObject, type Json } from "./json.ts";
 import type { CallOf } from "./adapter.ts";
@@ -142,7 +142,8 @@ const requestOf = ({ verb, rest, given }: Words): Effect.Effect<Request, Refused
 /** The yes that came with the call. It is no part of a request, which an agent may write. */
 const yesOf = ({ approve, "approve-env": env }: Words["given"]): Effect.Effect<Yes | undefined, Refused> => {
   if (approve === undefined) return env === undefined ? Effect.succeed(undefined) : Effect.fail(new Refused("--approve-env names the variables of the checks that --approve allows, and there is no --approve"));
-  return Effect.succeed({ ids: approve.split(","), ...(env === undefined ? {} : { env: env.split(",").filter((name) => name !== "") }) });
+  const ids = approve.split(",");
+  return env === undefined ? Effect.succeed({ ids }) : Effect.map(Effect.fromResult(namesIn(env)), (names) => ({ ids, env: names }));
 };
 
 const requestIn = (text: string): Effect.Effect<Request, Refused> =>

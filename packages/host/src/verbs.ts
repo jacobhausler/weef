@@ -256,13 +256,11 @@ const amended = (request: Request, { approve }: Caller): Effect.Effect<Reply, Re
   if (request.action === "diff" || request.dry_run === true) return fine(would);
   const accepted = accept.includes("*") ? would.discarded : accept;
   // An amendment that the run will not take asks nobody for anything.
-  if (would.discarded.every((step) => accepted.includes(step))) {
-    yield* Effect.scoped(Effect.gen(function* () {
-      const store = yield* openStore(yield* dirOf(id));
-      store.allow(yield* Effect.fromResult(allowedIn(launch.graph, approve, (command) => store.variablesFor(command) !== undefined)));
-    }));
-  }
-  return receiptOf(yield* tellRun(id, { do: "amend", launch, accept: accepted, ...revisionOf(request) }));
+  const allowed = !would.discarded.every((step) => accepted.includes(step)) ? [] : yield* Effect.scoped(Effect.gen(function* () {
+    const store = yield* openStore(yield* dirOf(id));
+    return yield* Effect.fromResult(allowedIn(launch.graph, approve, (command) => store.variablesFor(command) !== undefined));
+  }));
+  return receiptOf(yield* tellRun(id, { do: "amend", launch, accept: accepted, ...revisionOf(request) }, allowed));
 });
 
 /** A graph is judged with those that it includes and saved without them, so that it follows them when they change. */

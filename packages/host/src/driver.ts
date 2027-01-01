@@ -9,7 +9,7 @@ import * as Exit from "effect/Exit";
 import * as Result from "effect/Result";
 import * as Schedule from "effect/Schedule";
 import { drive, view, type Command, type Harness, type ProbeResult, type Prompt, type Receipt, type Run, type Want } from "@weefco/weef-core";
-import { idIn } from "./approval.ts";
+import { idIn, type Allowed } from "./approval.ts";
 import { NO_FOLDER_FILES } from "./adapter.ts";
 import { capOf, readConfig } from "./config.ts";
 import { endLeft, runCheck, runCommand } from "./exec.ts";
@@ -226,12 +226,13 @@ type Telling = Command extends infer C ? C extends Command ? Omit<C, "id"> : nev
 /** How long somebody who tells a run something waits to hear what became of it. */
 const HEARD_S = 60;
 
-/** Tells a run something and answers what became of it; the command is kept first, so it is carried out even when this process ends now. */
-export const tellRun = (id: string, telling: Telling): Effect.Effect<Receipt, Refused> => Effect.scoped(Effect.gen(function* () {
+/** Tells a run something and answers what became of it; the command is kept first, so it is carried out even when this process ends now.
+ *  `allowed` are the commands that somebody allows with it. */
+export const tellRun = (id: string, telling: Telling, allowed: readonly Allowed[] = []): Effect.Effect<Receipt, Refused> => Effect.scoped(Effect.gen(function* () {
   const dir = yield* dirOf(id);
   const store = yield* openStore(dir);
   const command = { ...telling, id: randomUUID() } as Command;
-  store.leave(command);
+  store.leave(command, allowed);
   const keep = keeper(id, dir);
   const look = Effect.gen(function* () {
     const run = yield* Effect.fromResult(store.load());
