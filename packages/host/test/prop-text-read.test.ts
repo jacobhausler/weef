@@ -36,8 +36,9 @@ const GRAPH = { name: ID, nodes: [
 type Row = { readonly role: "user" | "assistant"; readonly text: string };
 type Work = { readonly id: string; readonly key: string; readonly dir: string; readonly session: string; readonly rows: Row[]; readonly printed: object[]; readonly carries: readonly Fact[] };
 /** What is so of one text for one agent. `old`: an older weef sent it. `live`: it came while the agent was at work. `seen`: a model that had it before it
- *  began a reply. `later`: a reply began after it was sent, whatever that model had before it. `sure`: the prompt that had its mark was replied to. */
-type Fact = { readonly nth: number; readonly agent: string; old: boolean; live: boolean; seen: boolean; later: boolean; sure: boolean };
+ *  began a reply. `later`: a reply began after it was sent, whatever that model had before it. `sure`: the prompt that had its mark was replied to.
+ *  `open`: the rounds since then that have not said how they ended, so a reply may have begun in them. */
+type Fact = { readonly nth: number; readonly agent: string; old: boolean; live: boolean; seen: boolean; later: boolean; sure: boolean; readonly open: Set<string> };
 type Counts = Record<"read" | "unread" | "unknown" | "waitsAgain" | "compactedTwice" | "brokeOff", number>;
 
 /** The agent of a key in each of its lives. */
@@ -88,7 +89,7 @@ async function history(r: Rng, home: string, what: string, counts: Counts): Prom
         const agent = agentOf(key);
         const known = facts.find((one) => one.nth === nth && one.agent === agent);
         if (known !== undefined) return known;
-        facts.push({ nth, agent, old: false, live: false, seen: false, later: false, sure: false });
+        facts.push({ nth, agent, old: false, live: false, seen: false, later: false, sure: false, open: new Set() });
         return facts.at(-1) as Fact;
       };
       const textsIn = (said: string) => texts.filter(({ body }) => said.includes(body));
@@ -109,7 +110,10 @@ async function history(r: Rng, home: string, what: string, counts: Counts): Prom
       };
       const over = async (work: Work, exit?: number): Promise<void> => {
         working.delete(work.id);
-        if (exit !== undefined) writeFileSync(join(work.dir, "exit"), String(exit));
+        if (exit !== undefined) {
+          writeFileSync(join(work.dir, "exit"), String(exit));
+          for (const { open } of facts) open.delete(work.id);
+        }
         const end = await harness.rejoin()[work.id]?.ended;
         assert.ok(end !== undefined);
         rounds[work.id] = { ...end, state: "ended", endedAtMs: nowMs };
@@ -129,6 +133,7 @@ async function history(r: Rng, home: string, what: string, counts: Counts): Prom
         sent += 1;
         writeFileSync(join(work.dir, "prompt.json"), JSON.stringify({ ...out, text, nth: sent }));
         writeFileSync(join(work.dir, "pid"), "none");
+        for (const { agent, open } of facts) if (agent === agentOf(prompt.key)) open.add(prompt.id);
         rounds[prompt.id] = { state: "running", sentAtMs: nowMs, turns: [] };
         working.set(prompt.id, work);
         print(work, { type: "session", id: session });
@@ -158,7 +163,11 @@ async function history(r: Rng, home: string, what: string, counts: Counts): Prom
         else if (does === "good" || does === "bad") { reply(work); print(work, { type: "reply", text: does === "good" ? GOOD : "ok" }, { type: "end" }); await over(work, 0); }
         else if (does === "break") { counts.brokeOff += 1; reply(work, false); print(work, ...(hasTurn ? [{ type: "reply", text: "o" }, { type: "end", error }] : [{ type: "end", error, broke: true }])); await over(work, 1); }
         else if (does === "fail") { print(work, ...(hasTurn ? [{ type: "reply", text: "" }] : []), { type: "end", error }); await over(work, 1); }
-        else await over(work);
+        else {
+          // Somebody kills it, or its time is over, and it may be in the middle of a reply.
+          if (r.chance(0.5)) { counts.brokeOff += 1; reply(work, false); }
+          await over(work);
+        }
       };
       const steer = (step: string): void => {
         const body = `t${String(texts.length + 1)}: use the small font${r.chance(0.3) ? "\n- and no colour" : ""}`;
@@ -195,7 +204,7 @@ async function history(r: Rng, home: string, what: string, counts: Counts): Prom
           const its = facts.filter((one) => one.nth === nth);
           const agents = items === undefined ? [{ index: undefined, its }] : items.map(({ index }) => ({ index, its: its.filter(({ agent }) => agent === `${id}#${String(index)}`) }));
           const isSo = (one: (typeof agents)[number], name: "old" | "live" | "seen" | "later" | "sure"): boolean => one.its.some((fact) => fact[name]);
-          const mayNotKnow = (one: (typeof agents)[number]): boolean => isSo(one, "old") || (!hasBooks && (isSo(one, "live") || isSo(one, "later")));
+          const mayNotKnow = (one: (typeof agents)[number]): boolean => isSo(one, "old") || (!hasBooks && (isSo(one, "live") || isSo(one, "later") || one.its.some(({ open }) => open.size > 0)));
           const missed = agents.filter(({ index }) => line !== undefined && (index === undefined || line.items?.includes(index)));
           for (const one of agents) {
             if (!missed.includes(one)) assert.ok(isSo(one, "seen"), `read, and no model saw it: ${where}`);

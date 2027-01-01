@@ -128,7 +128,8 @@ export function roundsSeen(root: string, adapter: Adapter, is: (key: string) => 
     return { key, text, session: one.session, profile: launch.profile,
       spoke: replies.length > 0,
       replied: replies.some(({ answered, parts }) => answered || parts.some(({ kind }) => kind === "toolCall")),
-      brokeOff: one.brokeOff === true || replies.some(({ answered, parts }) => !answered && parts.length > 0) };
+      // One that has not said how it ended may be in the middle of a reply, or was ended there.
+      brokeOff: one.brokeOff === true || (one.session !== undefined && one.end === undefined) || replies.some(({ answered, parts }) => !answered && parts.length > 0) };
   });
 }
 
