@@ -745,6 +745,23 @@ test("a consolidate step that starts over waits for another one that runs again 
   assert.match(world.sent.at(-1)?.text ?? "", /"consolidated": 1/u, "the batch was asked without what the step before it says");
 });
 
+test("a consolidate step that starts over does not wait for a join that can never come, also when the join has the step that cannot run under `order_only`", () => {
+  for (const order_only of [[], ["mid"]]) {
+    const world = new World({ name: "fold", nodes: [
+      { id: "fan", type: "agent", goal: "do {item}", fanout: { goal: "do {item}", items: ["p"] } }, agent("a"), agent("b"), agent("mid", { after: ["a"] }),
+      { id: "both", type: "join", after: ["b", "mid"], order_only, keys: { of: "b.ok" } }, agent("fold", { after: ["fan", "both"], consolidate: { from: "fan", batch: 1 } }),
+    ], result: "fold" });
+    for (let key = world.atWork[0]; key !== undefined; key = world.atWork[0]) world.end(key);
+    world.amend((graph) => { goalOf(graph, "a", "another"); }, ["mid", "both", "fold"]);
+    const waitsFor = (): unknown => world.view.steps.flatMap((step) => step.id === "fold" && step.state === "pending" ? [step.waitsFor] : []);
+    assert.deepEqual([world.atWork, waitsFor()], [["a#0@1"], [["both"]]]);
+    world.end("a#0@1", "dies");
+    assert.deepEqual([world.atWork, waitsFor()], [["fold#1@1"], []], `order_only ${JSON.stringify(order_only)}`);
+    world.end("fold#1@1");
+    assert.deepEqual([world.state("fold"), world.view.state], ["done", "over"]);
+  }
+});
+
 test("the view names for a consolidate step that starts over only the steps that it waits for", () => {
   const world = new World({ name: "fold", nodes: [
     { id: "fan", type: "agent", goal: "do {item}", fanout: { goal: "do {item}", items: ["p", "q"], quorum_mode: "all" } },

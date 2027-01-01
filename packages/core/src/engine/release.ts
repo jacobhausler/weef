@@ -115,6 +115,8 @@ export function stillToCome(node: Node, nodes: readonly Node[], states: Readonly
       then.set(each.id, "pending");
       return { ...each, after: [] };
     }
+    // A join that waits for all its parents needs those under `order_only` too: behind one that can never come it never comes either.
+    if (each.type === "join" && each.wait !== "any") return { ...each, order_only: [] };
     // Another consolidate step comes with its fan-out, whatever became of the steps beside that.
     return each.type === "agent" && each.consolidate !== undefined ? { ...each, after: [each.consolidate.from], order_only: [] } : each;
   });
