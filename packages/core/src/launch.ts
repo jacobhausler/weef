@@ -258,7 +258,7 @@ function keptRefs(graph: MutableJsonObject, every: LaunchArgs["everyText"]): rea
   };
   return [
     ...kept(({ when }) => isStr(when) ? [{ field: "when", text: when }] : [],
-      "no graph fills a `when`. In a saved graph an option or an output that it compares with has the value in it, so the two are never equal: compare with an option that has no value in it, or write the value in"),
+      "no graph fills a `when`. In a saved graph an option or a text output that it compares with has the value in it, so the two are never equal: compare with an option that has no value in it, or write the value in"),
     ...kept((node) => fillsAll(String(node["id"]), every) ? [] : operativeEntries(node).filter(({ role }) => role === "literal"),
       "only a saved graph has such a place filled, so save this graph and start the saved one, or write the value in"),
     ...kept(({ type, output }) => type === "echo" && output !== undefined && !isStr(output) ? [{ field: "output", text: JSON.stringify(output) }] : [],

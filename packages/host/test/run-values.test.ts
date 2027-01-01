@@ -602,7 +602,7 @@ test("a `when` that compares with a `{run.KEY}` is warned of wherever the graph 
     { id: "ask", type: "gate", question: "Ship?", options: ["ship {run.v}", "hold"] },
     agent("go", { after: ["ask"], when, skip_ok: true }),
   ] });
-  const kept = "graph: run_ref: a {run.KEY} stays as it is written in go.when ({run.v}): no graph fills a `when`. In a saved graph an option or an output that it compares with has the value in it, so the two are never equal: "
+  const kept = "graph: run_ref: a {run.KEY} stays as it is written in go.when ({run.v}): no graph fills a `when`. In a saved graph an option or a text output that it compares with has the value in it, so the two are never equal: "
     + "compare with an option that has no value in it, or write the value in";
   const values = ["--values", '{"v":"9"}'];
   const file = at.file("asks.json", graph("out.ask.answer == 'ship {run.v}'"));
