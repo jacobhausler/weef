@@ -1,8 +1,8 @@
 #!/usr/bin/env bun
 // A `hermes` that plays a script instead of asking a model: WEEF_STANDIN names `{agents: {<child key, node id or *>: entry}}`,
 // with `runs: {<run id>: <name>}` to prefix entries per run, and an entry carries `answer`/`reply`, `files`, `sleep_before`,
-// `waits_for`, `sleep_after`/`holds`, `error` (after the tool round when it has one), `then_error` after what it waited for, `exit`/`stderr`,
-// `spend_tokens` and `cached_tokens`.
+// `waits_for`, `sleep_after`/`holds`, `error` (after the tool round when it has one), `then_error` after what it waited for, `crash` when the
+// gateway dies in the middle of the turn, `exit`/`stderr`, `spend_tokens` and `cached_tokens`.
 import { createHash, randomBytes } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
@@ -65,6 +65,18 @@ if (argv[0] === "weef-plugin") {
   process.stdout.write(`${JSON.stringify({ unknown, has, ...(typeof keeps === "boolean" ? { fences: keeps } : {}) })}\n`);
   process.exit(typeof commandExit === "number" ? commandExit : 0);
 }
+// `sessions discard <id> --yes`: the turn that the session lost in a crash is acknowledged. With `discard` in the script it "fails" or "hangs".
+if (argv[0] === "sessions") {
+  const { discard } = JSON.parse(readFileSync(process.env.WEEF_STANDIN, "utf8"));
+  if (discard === "fails") {
+    process.stderr.write("Error: unknown_execution\n");
+    process.exit(1);
+  }
+  if (discard === "hangs") await sleep(900_000);
+  const file = join(`${process.env.WEEF_STANDIN}.sessions`, argv[2]);
+  writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), lost: false }));
+  process.exit(0);
+}
 // With `titles` in the script it is a Hermes that takes `--display-title`.
 const { titles } = JSON.parse(readFileSync(process.env.WEEF_STANDIN, "utf8"));
 if (argv.includes("--help")) {
@@ -106,6 +118,7 @@ if (flags.resume !== undefined && (flags.model ?? flags["max-turns"]) !== undefi
 session = flags.resume ?? `local-${createHash("sha256").update(`${String(process.pid)}-${String(started)}`).digest("hex")}`;
 known = flags.resume === undefined ? { prompts: [], input: 0, cached: 0, maxTurns: flags["max-turns"], flags } : JSON.parse(readFileSync(join(sessions, session), "utf8"));
 process.stderr.write(`Session: ${session}\n`);
+if (known.lost) end(3, { error: `Your message was not sent. To continue, run \`hermes sessions discard ${session} --yes\`, or resume this session in an interactive chat and /discard the paused turn there; then send it again.` });
 
 known.prompts.push(prompt);
 const step = key.replace(/#\d+(@\d+)?$/u, "");
@@ -131,6 +144,11 @@ const runDir = resolve(process.cwd(), "../..");
 for (const [path, text] of Object.entries(entry.files ?? {})) {
   mkdirSync(dirname(join(runDir, path)), { recursive: true });
   writeFileSync(join(runDir, path), `${text}\n`);
+}
+if (entry.crash) {
+  emit({ type: "tool_use", name: "terminal", tool_call_id: "1", input: { command: "sleep 60" } });
+  writeFileSync(join(sessions, session), JSON.stringify({ ...known, lost: true }));
+  end(1, { error: "Gateway disconnected; turn outcome is unknown. Resume the printed session ID to check whether it completed or was interrupted; do not resend the work." });
 }
 if ((entry.sleep_before ?? entry.waits_for) !== undefined) {
   emit({ type: "tool_use", name: "terminal", tool_call_id: "1", input: { command: entry.waits_for === undefined ? `sleep ${String(entry.sleep_before)}` : `wait for ${entry.waits_for}` } });
