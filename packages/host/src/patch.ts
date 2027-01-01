@@ -30,14 +30,18 @@ export function patched(run: Run, patch: unknown, values?: Json): Result.Result<
   if (unknown.length > 0) {
     return Result.fail(new Refused(`the graph has no step ${unknown.join(", ")}: a patch edits steps, and a whole graph puts them in`));
   }
+  const shared = isObject(graph["defaults"]) ? graph["defaults"]["context"] : undefined;
+  const begins = (context: unknown): boolean => typeof context === "string" && typeof shared === "string" && context.startsWith(shared);
   const steps = graph.nodes.map((node): Result.Result<Json, Refused> => {
     const id = String(node["id"]);
     const change = nodes[id];
     if (change === undefined) return Result.succeed(node);
     if (!isObject(change) || Object.keys(change).length === 0) return Result.fail(new Refused(`the patch of ${id} is no object of fields`));
     if ("id" in change) return Result.fail(new Refused(`a patch cannot change the id of ${id}`));
-    // The shared context is put in front of one that does not begin with it, which shows only when both have their values.
-    const own = "context" in change ? filled({ context: change["context"] }, valuesIn(graph, values)) : {};
+    // Core fills this text after it has put the shared context in front of one that does not begin with it. One that does so only
+    // with its values has to have them by then.
+    const { context } = filled({ context: change["context"] }, valuesIn(graph, values));
+    const own = begins(context) && !begins(change["context"]) ? { context } : {};
     return Result.succeed(Object.fromEntries(Object.entries({ ...node, ...change, ...own }).filter(([, value]) => value !== null)));
   });
   return Result.map(Result.all(steps), (readonly) => ({

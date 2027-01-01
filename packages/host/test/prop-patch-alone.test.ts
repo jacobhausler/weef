@@ -27,7 +27,7 @@ const timesIn = (text: string | undefined, part: string): number => (text ?? "")
 
 test("a patch of one step starts that step alone again, and no step is told the shared context twice", async () => {
   const at = box();
-  const file = at.graph([agent("plan"), agent("publish", { after: ["plan"], context: "Be brief." })], { defaults: { context: SHARED } });
+  const file = at.graph([agent("plan"), agent("publish", { after: ["plan"], context: "Be brief." })], { defaults: { context: SHARED }, run_context: { defaults: { TOPIC: "fog" } } });
   const { run } = await at.ok("run", file, "--values", '{"TOPIC":"rain"}');
   await at.ok("wait", run);
   const patches = [{ goal: "Publish now." }, { context: "Be {run.TOPIC}." }, { context: `${SHARED} Be loud.` }, { context: null }];
@@ -75,8 +75,21 @@ test("a patch changes its step alone after a whole graph that brought a value of
   const nodes = [HOLD, agent("plan", { after: ["hold"] }), agent("publish", { after: ["plan"] })];
   const run = await at.start(nodes);
   await at.ok("amend", run, "--graph", at.graph(nodes, { defaults: { context: SHARED }, run_context: { defaults: { TOPIC: "rain" } } }));
-  assert.deepEqual((await at.ok("diff", run, "--patch", '{"nodes":{"publish":{"goal":"Publish now."}}}')).changed, ["publish"]);
+  const publish = { goal: "Publish now.", context: `${SHARED} Be loud.` };
+  assert.deepEqual((await at.ok("amend", run, "--patch", JSON.stringify({ nodes: { publish } }))).changed, ["publish"]);
+  assert.deepEqual((await keptOf(at, run)).contexts, { plan: "All on rain.", publish: "All on rain. Be loud." });
   await at.ok("stop", run);
+});
+
+test("a value with a {run.KEY} in it stays as it was given in the context of a patch, without a shared context and after one that has no value in it", async () => {
+  for (const more of [{}, { defaults: { context: "Be brief." } }]) {
+    const at = box();
+    const file = at.graph([HOLD, agent("plan", { after: ["hold"] })], more);
+    const { run } = await at.ok("run", file, "--values", '{"TOPIC":"the {run.X} key"}');
+    await at.ok("amend", run, "--patch", JSON.stringify({ nodes: { plan: { context: "Be brief. On {run.TOPIC}." } } }));
+    assert.deepEqual((await keptOf(at, run)).contexts, { plan: "Be brief. On the {run.X} key." });
+    await at.ok("stop", run);
+  }
 });
 
 /** Where a run has its values from. With `none` a `{run.KEY}` stays as it is written. */
