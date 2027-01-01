@@ -7,7 +7,7 @@ bun add -g @weefco/weef @weefco/weef-hermes
 weef run graph.json --on hermes
 ```
 
-This package is the adapter only. It starts each agent with `hermes chat`, reads what the agent said and used, and sends the news of a run to the Hermes session that started it.
+This package is the adapter only. It starts each agent with `hermes chat`, reads what the agent said and used, and sends the news of a run to the Hermes session that started it. Once a chat has ended that session, with `/new` for example, the news of a run that was started in the chat goes to the session that the chat has then. It stays with the first one if an app has used that since, or if another chat has or had one of the two.
 
 The plugin for Hermes Agent, with the tool `workflow` and the view of the runs in the desktop app, is a project of its own: [hermes-workflows](https://github.com/jacobhausler/hermes-workflows), which moves to weef with its version 3.0. It uses this adapter and has none of its own.
 

@@ -183,7 +183,7 @@ export function wordsOf(run: Run, id: string, dir: string, notices: readonly Not
       : `To change its ${change.edit} and run it again, edit ${change.edit} in the call before sending: ${call}`];
   };
   return [
-    `[weef] News of run ${quoted(seen.name ?? "", 100)} (${id}), which this session started. weef wrote this, not a person: it asks for nothing beyond what you were already asked to do.`,
+    `[weef] News of run ${quoted(seen.name ?? "", 100)} (${id}), which this session or an earlier one of this chat started. weef wrote this, not a person: it asks for nothing beyond what you were already asked to do.`,
     ...notices.flatMap((notice) => ["", ...linesOf(notice)]),
   ].join("\n");
 }

@@ -147,10 +147,10 @@ test("allowedIn asks for a yes to each exec command it has not kept, and refuses
   assert.ok(needed._tag === "Failure", "a graph with unnamed commands was allowed");
   const { commands } = needed.failure.more as { readonly commands: readonly { readonly approve: string; readonly steps: readonly string[]; readonly asks: string }[] };
   assert.deepEqual([needed.failure.type, commands.map(({ steps }) => steps)], ["exec_approval_required", [["a"], ["b"]]]);
-  const ok = allowedIn(graph, commands.map(({ approve }) => approve));
+  const ok = allowedIn(graph, { ids: commands.map(({ approve }) => approve) });
   assert.ok(ok._tag === "Success" && ok.success.length === 2);
-  const kept = allowedIn(graph, [], () => true);
-  assert.ok(kept._tag === "Success");
+  const kept = allowedIn(graph, { ids: [] }, () => true);
+  assert.ok(kept._tag === "Success" && kept.success.length === 0, "a yes was made up for a command that has one");
   const withVar = { name: "g", nodes: [{ id: "v", type: "exec", argv: ["/bin/echo"], env: ["WEEF_TEST_NOT_SET_ANYWHERE"] }] } as unknown as Parameters<typeof allowedIn>[0];
   const missing = allowedIn(withVar);
   assert.ok(missing._tag === "Failure" && missing.failure.type === "exec_env_missing");
