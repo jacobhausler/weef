@@ -1,5 +1,7 @@
-// A consolidate step over a random order of commands: what it spent is what it was asked for, no answer is folded
-// twice unless a whole retry or an edit asks for it, and a run whose provider is back ends without an edit.
+// A consolidate step over a random order of commands, behind a fan-out that may lose items, files, its repository and its
+// budget, and before steps that take what there is. What the run spent is what it was asked for, no answer is folded twice
+// unless a whole retry or an edit asks for it, no command changes the record of a step that it does not name, no answer stands
+// for another item than its own, and a run whose provider is back ends without an edit.
 import assert from "node:assert/strict";
 import test from "node:test";
 import { answerFence } from "../src/engine/answer.ts";
@@ -12,210 +14,230 @@ import { rng } from "./support/gen.ts";
 import { agent, NO_FILES } from "./support/simulate.ts";
 
 const SEED = Number(process.env["GAUNTLET_SEED"] ?? "20261231") >>> 0;
-const CASES = Number(process.env["GAUNTLET_CASES"] ?? "200");
-const OPENING = { env: hostEnv(), model: { provider: "test", modelId: "test" } };
+const CASES = Number(process.env["GAUNTLET_CASES"] ?? (process.env["GAUNTLET_DEEP"] === "1" ? "2000" : "200"));
+const OPENING = { env: { ...hostEnv(), serves: { repo: true as const } }, model: { provider: "test", modelId: "test" } };
+const PARTS = "out/parts.md";
 
-type Sent = { readonly id: string; readonly key: string; readonly text: string };
+type Row = { readonly item: JsonValue; readonly status: string; readonly error_class?: string; readonly output?: { readonly of?: JsonValue } };
+type Kept = { readonly status: string; readonly output?: { readonly all_results?: readonly Row[]; readonly missing?: readonly number[]; readonly consolidated?: number; readonly read?: number } };
 
 class Provider {
   run: Run;
   nowMs = 1_000_000;
-  readonly sent: Sent[] = [];
+  /** Whether the file of the fan-out is there, and whether its repository has work that nobody has committed. */
+  there = false;
+  dirty = false;
   readonly rounds: Record<string, Round> = {};
+  /** What every prompt that was answered or died was metered, once each. A prompt still at work is counted when it ends. */
+  paid = 0;
+  readonly #where: string;
   #commands = 0;
 
-  constructor(graph: JsonObject) {
+  constructor(graph: JsonObject, where: string) {
+    this.#where = where;
     const door = open(graph, { ...OPENING, runDir: "/tmp/weef-consolidate-retry" }, this.host);
     assert.ok("run" in door, "refused" in door ? JSON.stringify(door.refused) : "");
     this.run = door.run;
     this.#settle();
   }
 
-  get host(): Host { return { nowMs: this.nowMs, draw: () => 0, files: NO_FILES }; }
-  get view() { return view(this.run); }
-  get atWork(): readonly string[] { return want(this.run).prompts.map(({ key }) => key); }
+  get host(): Host {
+    return {
+      nowMs: this.nowMs, draw: () => 0, files: { ...NO_FILES, read: (path) => path === PARTS && this.there ? Buffer.from("parts") : undefined },
+      unkept: () => this.dirty ? "it has uncommitted changes" : undefined,
+    };
+  }
   get prompts() { return want(this.run).prompts; }
+  get records(): Readonly<Record<string, Kept | undefined>> { return this.run.wave.records as unknown as Record<string, Kept>; }
 
   /** Ends the prompt under that key: with an answer, or with a death. Metered whatever it did. */
   end(key: string, how: JsonValue | "dies", tokens: number): void {
-    const prompt = want(this.run).prompts.find((one) => one.key === key);
-    assert.ok(prompt !== undefined, `${key} is not at work, but ${this.atWork.join(" ")}`);
-    const sent = this.sent.find((one) => one.id === prompt.id);
-    assert.ok(sent !== undefined && this.rounds[prompt.id]?.state !== "ended", `${key} was never recorded as sent`);
+    const prompt = this.prompts.find((one) => one.key === key);
+    assert.ok(prompt !== undefined && this.rounds[prompt.id]?.state === "running", `${this.#where}: ${key} is not at work`);
     this.paid += tokens;
-    this.rounds[prompt.id] = how === "dies"
-      ? { state: "ended", turns: sentTurns(tokens, "no"), endedAtMs: this.nowMs, death: { kind: "exit", code: 1, capture: "it broke" } }
-      : { state: "ended", turns: sentTurns(tokens, answerFence(how)), endedAtMs: this.nowMs };
+    const turns = spoke(how === "dies" ? "no" : answerFence(how)).map((turn) => ({ ...turn, inputTokens: tokens }));
+    this.rounds[prompt.id] = { state: "ended", turns, endedAtMs: this.nowMs, ...(how === "dies" ? { death: { kind: "exit", code: 1, capture: "it broke" } } : {}) };
     this.#settle();
   }
 
   tell(command: Command extends infer C ? C extends Command ? Omit<C, "id"> : never : never): Receipt {
     this.#commands += 1;
     const whole = { ...command, id: `c${String(this.#commands)}` } as Command;
-    this.#settle([whole]);
+    this.#settle(whole);
     return this.run.receipts?.[whole.id] as Receipt;
   }
 
-  amend(change: (graph: { nodes: Record<string, JsonValue>[] }) => void, accept?: readonly string[]): Receipt {
+  /** Edits the goal of one step, or changes nothing. */
+  amend(edited?: string): Receipt {
     const graph = structuredClone(this.run.launch.graph) as unknown as { nodes: Record<string, JsonValue>[] };
-    change(graph);
+    for (const node of graph.nodes) if (node["id"] === edited) node["goal"] = `${String(node["goal"])}, edited`;
     const door = amendment(this.run, graph, { env: OPENING.env });
     assert.ok("launch" in door, "refused" in door ? JSON.stringify(door.refused) : "");
-    return this.tell({ do: "amend", launch: door.launch, ...(accept === undefined ? {} : { accept }) });
+    return this.tell({ do: "amend", launch: door.launch, accept: door.discarded });
   }
 
-  /** What every prompt that was answered or died was metered, once each. A prompt still at work is counted when it ends. */
-  paid = 0;
-
-  #settle(commands: readonly Command[] = []): void {
-    let told = commands;
+  #settle(command?: Command): void {
+    let told = command === undefined ? [] : [command];
     for (let wakes = 0; ; wakes += 1) {
-      assert.ok(wakes < 100, "the run never settles");
-      for (const prompt of want(this.run).prompts) {
-        if (this.sent.some(({ id }) => id === prompt.id)) continue;
-        this.sent.push({ id: prompt.id, key: prompt.key, text: prompt.text });
-        this.rounds[prompt.id] ??= { state: "running", turns: [] };
-      }
-      const before = JSON.stringify(this.run);
+      assert.ok(wakes < 100, `${this.#where}: the run never settles`);
+      for (const { id } of this.prompts) this.rounds[id] ??= { state: "running", turns: [] };
+      const was = this.run;
       this.nowMs += 1;
-      this.run = JSON.parse(JSON.stringify(tell(this.run, told, { rounds: this.rounds }, this.host))) as Run;
+      this.run = JSON.parse(JSON.stringify(tell(was, told, { rounds: this.rounds }, this.host))) as Run;
+      const receipt = told[0] === undefined ? undefined : this.run.receipts?.[told[0].id];
+      const again = receipt !== undefined && "again" in receipt ? receipt.again.map(String) : [];
+      for (const [id, record] of Object.entries(was.wave.records)) {
+        if (!again.includes(id)) assert.equal(JSON.stringify(this.records[id]), JSON.stringify(record), `${this.#where}: the record of ${id} changed with ${JSON.stringify(told.map((one) => one.do))}, and the receipt says ${JSON.stringify(receipt)}`);
+      }
       told = [];
-      if (JSON.stringify(this.run) === before) return;
+      if (JSON.stringify(this.run) === JSON.stringify(was)) return;
     }
   }
 }
 
-function sentTurns(tokens: number, text: string) {
-  return spoke(text).map((turn) => ({ ...turn, inputTokens: tokens }));
-}
-
 type Fold = { readonly index: number; readonly gen: number };
 
-/** The rows of the batch prompt a batch was given: which item, and which of its answers. */
-function rowsOf(text: string): readonly Fold[] | undefined {
-  const at = text.indexOf("## Batch ");
-  const from = at < 0 ? -1 : text.indexOf("```json\n", at);
-  const to = from < 0 ? -1 : text.indexOf("\n```", from);
-  if (at < 0 || from < 0 || to < 0) return undefined;
-  const rows = JSON.parse(text.slice(from + "```json\n".length, to)) as { readonly index: number; readonly output?: { readonly gen?: number } }[];
-  return rows.map((row) => ({ index: row.index, gen: row.output?.gen ?? 0 }));
+/** The rows of the prompt a batch was given: which item, and which of its answers. */
+function rowsOf(text: string): readonly Fold[] {
+  const from = text.indexOf("```json\n", text.indexOf("## Batch ")) + "```json\n".length;
+  const rows = JSON.parse(text.slice(from, text.indexOf("\n```", from))) as { readonly index: number; readonly output: { readonly gen: number } }[];
+  return rows.map(({ index, output: { gen } }) => ({ index, gen }));
 }
 
-test("a consolidate step over random commands spends what it was asked for and ends without an edit", () => {
-  const seen = { retried: 0, whole: 0, stopped: 0, amended: 0, edited: 0, killed: 0, foldedAgain: 0, batches: 0 };
+test("a consolidate step over random commands spends what it was asked for, leaves alone what it does not name, and ends without an edit", () => {
+  const seen = {
+    retried: 0, whole: 0, stopped: 0, amended: 0, edited: 0, killed: 0, foldedAgain: 0, batches: 0,
+    failedItem: 0, cancelledItem: 0, fileTaken: 0, repoTaken: 0, budgetUsedUp: 0, leftPartial: 0, askedPartial: 0, readEarlier: 0, listAnew: 0, listKept: 0,
+  };
   for (let nth = 0; nth < CASES; nth += 1) {
     const seed = (SEED + nth * 7919) >>> 0;
     runCase(seed, `GAUNTLET_SEED=${String(seed)} GAUNTLET_CASES=1`);
   }
   if (CASES >= 200) for (const [kind, times] of Object.entries(seen)) assert.ok(times > 0, `no case ever had: ${kind}`);
+  if (process.env["SHOW_MET"] !== undefined) console.log(JSON.stringify(seen));
 
   function runCase(seed: number, where: string): void {
     const r = rng(seed);
-    const items = Array.from({ length: 2 + r.int(4) }, (_v, at) => `i${String(at)}`);
-    const batch = 1 + r.int(Math.min(3, items.length));
+    const items = Array.from({ length: 3 + r.int(4) }, (_v, at) => `i${String(at)}`);
+    const promise: JsonObject = r.pick([{}, { effects: [{ file: PARTS }] }, { repo: "/srv/repo" }]);
+    const quorum: JsonObject = r.pick([{}, { quorum_mode: "all" }, { quorum: 1 + r.int(items.length - 1) }]);
+    const capped = r.chance(0.15);
+    const lateInput = r.chance(0.15);
     const graph: JsonObject = {
-      name: "fold", nodes: [
-        { id: "fan", type: "agent", goal: "do {item}", fanout: { goal: "do {item}", items, quorum_mode: "all" } },
-        agent("fold", { after: ["fan"], consolidate: { from: "fan", batch } }),
+      name: "fold", ...(capped ? { budget: { tokens: 20 + r.int(60) } } : {}), nodes: [
+        { id: "fan", type: "agent", goal: "do {item}", retry: { bounded: 0, transient: 0 }, fanout: { goal: "do {item}", items, ...quorum }, ...promise },
+        agent("ctx"),
+        agent("fold", { after: lateInput ? ["fan", "ctx"] : ["fan"], ...(lateInput ? { inputs: ["ctx.rules"] } : {}), consolidate: { from: "fan", batch: r.pick([1, 1, 2, 3]) } }),
+        // It takes away what the fan-out left.
+        agent("move", { after: ["fan"] }),
+        agent("report", { after: ["fold"], after_partial: true }),
+        agent("redo", { after: ["fold"], after_partial: true, when: "out.fold.verdict == 'consolidated_partial'", skip_ok: true, fanout: { goal: "redo {item}", items_from: "fold.missing", quorum_mode: "all" } }),
+        ...(r.chance(0.5) ? [agent("next", { after: ["fold"] })] : []),
         agent("side"),
       ], result: "side",
     };
-    const world = new Provider(graph);
+    const world = new Provider(graph, where);
     const gens = new Map<number, number>();
     /** Every (item, answer) a batch was asked to fold, and how many batches folded it. */
     const folded = new Map<string, number>();
     let allowed = 1;
-    let fits = 0;
+    /** The steps that a retry has said are made of an earlier result, since they last ended. */
+    const outdated = new Set<string>();
 
-    const fold = (text: string): void => {
-      const rows = rowsOf(text);
-      if (rows === undefined) return;
-      for (const { index, gen } of rows) {
-        const key = `${String(index)}@${String(gen)}`;
-        folded.set(key, (folded.get(key) ?? 0) + 1);
-        if ((folded.get(key) ?? 0) > 1) seen.foldedAgain += 1;
-        assert.ok((folded.get(key) ?? 0) <= allowed, `${where}: item ${String(index)}'s answer ${String(gen)} was folded by batch ${String(folded.get(key))}, and only ${String(allowed)} may`);
-        fits += 1;
+    const answers = (key: string, text: string): void => {
+      const [step = "", nth = "0"] = (key.split("@")[0] ?? "").split("#");
+      if (step === "fan") {
+        const gen = (gens.get(Number(nth)) ?? 0) + 1;
+        gens.set(Number(nth), gen);
+        world.there = true;
+        world.end(key, { gen }, 5);
+      } else if (step === "fold") {
+        for (const { index, gen } of rowsOf(text)) {
+          const answer = `${String(index)}@${String(gen)}`;
+          const times = (folded.get(answer) ?? 0) + 1;
+          folded.set(answer, times);
+          if (times > 1) seen.foldedAgain += 1;
+          assert.ok(times <= allowed, `${where}: answer ${String(gen)} of item ${String(index)} was folded by batch ${String(times)}, and only ${String(allowed)} may`);
+        }
+        if (lateInput) assert.match(text, /count twice/u, `${where}: a batch was asked without its inputs`);
+        seen.batches += 1;
+        world.end(key, { consolidated: 1 }, 7);
+      } else if (step === "move") {
+        if (world.prompts.some((one) => one.key.startsWith("fold#"))) {
+          if ("effects" in promise) seen.fileTaken += 1;
+          if ("repo" in promise) seen.repoTaken += 1;
+        }
+        world.there = false;
+        world.dirty = true;
+        world.end(key, { ok: 1 }, 3);
+      } else {
+        outdated.delete(step);
+        world.end(key, step === "report" ? { read: Number(/"consolidated": (\d+)/u.exec(text)?.[1]) }
+          : step === "redo" ? { of: Number(/redo (\d+)/u.exec(text)?.[1]) } : { rules: "count twice" }, 3);
+      }
+    };
+    const retry = (whole: boolean): boolean => {
+      const { fold, next, redo } = world.records;
+      const receipt = world.tell({ do: "retry", whole });
+      if (!("again" in receipt)) return false;
+      const again = receipt.again.map(String);
+      if (fold?.status === "partial") {
+        const blocks = next?.status === "failed";
+        assert.equal(again.includes("fold"), blocks, `${where}: a partial consolidate step that blocks ${blocks ? "a step" : "nothing"} was${blocks ? " not" : ""} asked again`);
+        seen[blocks ? "askedPartial" : "leftPartial"] += 1;
+        if (redo?.status === "failed" && redo.output?.all_results?.some(({ status }) => status === "done") === true) seen[blocks ? "listAnew" : "listKept"] += 1;
+      }
+      for (const { step } of receipt.invalidated ?? []) outdated.add(String(step));
+      if (whole) { seen.whole += 1; allowed += 1; } else seen.retried += 1;
+      return true;
+    };
+    const check = (): void => {
+      assert.equal(view(world.run).spend ?? 0, world.paid, `${where}: the run says it spent ${String(view(world.run).spend)} where it was asked ${String(world.paid)}`);
+      const { fan, fold, report, redo } = world.records;
+      const rows = fan?.output?.all_results ?? [];
+      if (rows.some(({ status, error_class: why }) => status === "failed" && why !== "cancelled")) seen.failedItem += 1;
+      if (rows.some(({ error_class: why }) => why === "cancelled")) seen.cancelledItem += 1;
+      const list = (redo?.output?.all_results ?? []).filter(({ status }) => status === "done");
+      for (const { item, output } of list) assert.equal(output?.of, item, `${where}: an answer to item ${String(output?.of)} stands under item ${String(item)}`);
+      if (fold?.output?.missing === undefined) return;
+      if (report?.status === "done" && report.output?.read !== fold.output.consolidated) {
+        assert.ok(outdated.has("report"), `${where}: the report has read ${String(report.output?.read)} of ${String(fold.output.consolidated)}, and nothing says so`);
+        seen.readEarlier += 1;
+      }
+      if (redo?.status === "done" && JSON.stringify(redo.output?.all_results?.map(({ item }) => item)) !== JSON.stringify(fold.output.missing)) {
+        assert.ok(outdated.has("redo"), `${where}: the list that was done again is not what is missing, and nothing says so`);
       }
     };
 
-    for (let acts = 0; acts < 24; acts += 1) {
-      const down = r.chance(0.45);
-      const at = world.atWork;
-      const what = r.int(10);
-      const pick = at.length === 0 ? undefined : r.pick([...at]);
-      if (pick !== undefined && what < 5) {
-        const prompt = world.prompts.find(({ key }) => key === pick);
-        const text = prompt?.text ?? "";
-        if (pick.startsWith("fan#")) {
-          const index = Number(pick.slice("fan#".length).split("@")[0]);
-          const gen = (gens.get(index) ?? 0) + 1;
-          if (down) world.end(pick, "dies", 5);
-          else { gens.set(index, gen); world.end(pick, { to: text, gen }, 5); }
-        } else if (pick.startsWith("fold#")) {
-          if (down) world.end(pick, "dies", 7);
-          else { fold(text); world.end(pick, { consolidated: 1 }, 7); }
-        } else world.end(pick, down ? "dies" : { ok: 1 }, 3);
-      } else if (what === 5 && world.run.ended === undefined) {
-        const receipt = world.tell({ do: "kill", step: r.pick(["fold", "fan", "side"]) });
-        if (!("refused" in receipt)) seen.killed += 1;
-      } else if (what === 6 && world.run.ended === undefined) {
-        const receipt = world.tell({ do: "stop" });
-        if ("refused" in receipt) continue;
-        seen.stopped += 1;
-      } else if (what === 7) {
-        const receipt = world.tell({ do: "retry" });
-        if ("again" in receipt) { seen.retried += 1; }
+    for (let acts = 0; acts < 32; acts += 1) {
+      const what = world.prompts.length === 0 ? r.pick([10, 10, 10, 11]) : r.int(12);
+      const prompt = world.prompts.length === 0 ? undefined : r.pick([...world.prompts]);
+      if (prompt !== undefined && what < 8) {
+        // Batches, and the list that is made of what they lost, fail often enough for a retry to find some of them done.
+        if (r.chance(/^(?:fold|redo)#/u.test(prompt.key) ? 0.5 : 0.25)) world.end(prompt.key, "dies", 4);
+        else answers(prompt.key, prompt.text);
       } else if (what === 8) {
-        const receipt = world.tell({ do: "retry", whole: true });
-        if ("again" in receipt) { seen.whole += 1; allowed += 1; }
+        if (!("refused" in world.tell({ do: "kill", step: r.pick(["fold", "fan", "side", "redo"]) }))) seen.killed += 1;
       } else if (what === 9) {
-        const edit = r.int(3);
-        const receipt = edit === 0
-          ? world.amend(() => {})
-          : world.amend((g) => { goalOf(g, edit === 1 ? "fold" : "side"); }, ["fold", "side"]);
-        if ("refused" in receipt) continue;
-        if (edit === 0) seen.amended += 1;
-        else {
-          if (edit === 1) allowed += 1;
-          seen.edited += 1;
-        }
-      } else if (pick !== undefined) {
-        if (down) world.end(pick, "dies", 4); else world.end(pick, { ok: 1 }, 4);
+        if (r.chance(0.4) && !("refused" in world.tell({ do: "stop" }))) seen.stopped += 1;
+      } else if (what === 10) retry(r.chance(0.3));
+      else {
+        const edited = r.pick([undefined, "side", "side", "fold"]);
+        if ("refused" in world.amend(edited)) continue;
+        seen[edited === undefined ? "amended" : "edited"] += 1;
+        if (edited === "fold") allowed += 1;
       }
-      if (world.atWork.length === 0 && world.run.ended !== undefined) {
-        assert.equal(world.view.spend ?? 0, world.paid, `${where}: the run says it spent ${String(world.view.spend)} where it was asked ${String(world.paid)}`);
-      }
+      if (world.run.ended !== undefined) check();
     }
 
     // The provider is back: an owner who only answers, retries and amends without a change brings the run to its end.
-    for (let tries = 0; tries < 12; tries += 1) {
-      for (const key of [...world.atWork]) {
-        const prompt = world.prompts.find(({ key: one }) => one === key);
-        const text = prompt?.text ?? "";
-        if (key.startsWith("fan#")) {
-          const index = Number(key.slice("fan#".length).split("@")[0]);
-          const gen = (gens.get(index) ?? 0) + 1;
-          gens.set(index, gen);
-          world.end(key, { to: text, gen }, 5);
-        } else if (key.startsWith("fold#")) {
-          fold(text);
-          world.end(key, { consolidated: 1 }, 7);
-        } else world.end(key, { ok: 1 }, 3);
-      }
-      if (world.run.ended === undefined) continue;
-      if (world.run.ended.verdict === "done") break;
-      if (world.run.ended.verdict === "stopped") { world.amend(() => {}); seen.amended += 1; continue; }
-      if (world.run.ended.verdict === "failed" && !("refused" in world.tell({ do: "retry" }))) { seen.retried += 1; continue; }
-      assert.fail(`${where}: a run with its provider back ended ${world.run.ended.verdict} and nothing more could be done`);
+    for (let tries = 0; tries < 16 && world.run.ended?.verdict !== "done" && world.run.ended?.verdict !== "partial"; tries += 1) {
+      for (let next = world.prompts[0]; next !== undefined; next = world.prompts[0]) answers(next.key, next.text);
+      if (world.run.ended?.verdict === "stopped") world.amend();
+      else if (world.run.ended?.verdict === "failed") assert.ok(retry(false), `${where}: a run with its provider back failed, and nothing more could be done`);
     }
-    assert.equal(world.run.ended?.verdict, "done", `${where}: the run did not end done`);
-    assert.equal(world.view.spend ?? 0, world.paid, `${where}: the run says it spent ${String(world.view.spend)} where it was asked ${String(world.paid)}`);
-    if (fits > 0) seen.batches += 1;
-  }
-
-  function goalOf(graph: { nodes: Record<string, JsonValue>[] }, id: string): void {
-    const node = graph.nodes.find((one) => one["id"] === id) as Record<string, JsonValue>;
-    node["goal"] = `${String(node["goal"])}, edited`;
+    if (world.run.ended?.verdict === "partial") seen.budgetUsedUp += 1;
+    assert.ok(world.run.ended?.verdict === "done" || (capped && world.run.ended?.verdict === "partial"), `${where}: the run ended ${String(world.run.ended?.verdict)}`);
+    check();
   }
 });
