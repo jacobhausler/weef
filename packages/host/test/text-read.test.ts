@@ -341,6 +341,19 @@ test("a text that a refused round carried is unread, though a later round of its
   assert.match(notice, /Text nobody read in a: "still there"/u);
 });
 
+test("a text in a prompt that got no reply is unread without a way to read the books, though another item answered", async () => {
+  const at = oracled({ "f#0": { error: "503: overloaded" }, "f#1": { waitsFor: "y" } }, "support/oracle-no-talk-adapter.ts");
+  const run = await at.start([{ id: "g", type: "gate", question: "Go?", options: ["yes"] }, agent("f", { after: ["g"], goal: "do {item}", fanout: { items: ["x", "y"] } })], {}, { item_concurrency: 1 });
+  await until(async () => (await at.show(run)).status as string, (state) => state === "held");
+  assert.equal((await at.steer(run, "f", "for every item")).delivered, false);
+  await at.ok("release", run, "g", "yes");
+  await until(() => at.lines().filter((row) => row.role === "user").length, (n) => n >= 2);
+  at.go("y");
+  await at.over(run);
+  const brief = await at.show(run);
+  assert.deepEqual(brief.steps.f.unread, [{ text: "for every item", fate: "unread", items: [0] }]);
+});
+
 test("a text the store says was sent without its mark stays not known after a retry that was refused", async () => {
   const at = oracled({ "a#0": { waitsFor: "a", tool: true, error: "no" }, "a#0@1": { refused: "no" } });
   const run = await at.start([{ id: "g", type: "gate", question: "Go?", options: ["yes"] }, agent("a", { after: ["g"] })]);
@@ -364,7 +377,7 @@ test("a text the store says was sent without its mark stays not known after a re
   assert.deepEqual((await at.show(run)).steps.a.unread, [{ text: "checked the plan", fate: "unknown" }]);
 });
 
-test("a live text read by a reply and an older sent text without a mark are both not known, and say so in a fan-out", async () => {
+test("a fan-out says not known of the item that had the text live, without a way to read the books", async () => {
   const at = oracled({ "f#0": { waitsFor: "x" }, "f#1": { waitsFor: "x" } }, "support/oracle-no-read-adapter.ts");
   const run = await at.start([agent("f", { goal: "do {item}", fanout: { items: ["x", "y"] } })], { ORACLE_SESSION: "me" }, { item_concurrency: 1 });
   await until(async () => (await at.show(run)).steps.f?.state as string, (state) => state === "running");

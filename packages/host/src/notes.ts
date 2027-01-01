@@ -68,9 +68,13 @@ export function textFates(store: Store, adapter: Adapter | undefined, dir: strin
     const rows = store.hadRows(nth).filter((row) => base(row.key) === base(key));
     const carrying = new Set(carried.map(({ one }) => one.id));
     if (rows.some((row) => row.prompt !== MARKED && !carrying.has(row.prompt))) return "unknown";
-    if (carried.length === 0 && !rows.some((row) => row.prompt === MARKED)) return "unread";
-    // It went out with its mark and no reply came after it: unread when the sessions can say so, unknown when they cannot.
-    return canRead && said.length > 0 && said.every((messages) => messages !== undefined) ? "unread" : "unknown";
+    const live = rows.some((row) => row.prompt === MARKED);
+    const first = carried[0];
+    if (first === undefined && !live) return "unread";
+    // It went out with its mark and no reply is known to have come after it.
+    if (canRead) return said.every((messages) => messages !== undefined) ? "unread" : "unknown";
+    // Without books only the rounds can say: no reply in them from the one that carried it on is none at all.
+    return live || mine.some(({ one, at }) => one.replied && at > (first?.at ?? 0)) ? "unknown" : "unread";
   };
   return texts.map(({ nth, body }, at) => {
     const fates = keys.map((key) => fateOf(marks[at] as string, key, nth));

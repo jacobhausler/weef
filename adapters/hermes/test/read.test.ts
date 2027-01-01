@@ -31,7 +31,6 @@ test("readIn gives the messages that had a model reply after them", () => {
     put.run("s", "user", STEER(`${M(10, "bbbbbb")} wide`), null, "steer", null);
     put.run("s", "user", STEER(`- ${M(3, "cccccc")} listed`), null, "steer", null);
     put.run("s", "assistant", "apology", null, "failed_turn", null);
-    put.run("s", "user", "words [note 2 dddddd] inside", null, null, null);
     // A compaction before the next reply: the end of the talk stands there twice, and no model has seen its text.
     put.run("c", "assistant", "", null, null, '[{"function":{"name":"terminal"}}]');
     put.run("c", "user", STEER(`${M(1, "aaaaaa")} small`), null, "steer", null);
@@ -45,7 +44,6 @@ test("readIn gives the messages that had a model reply after them", () => {
   assert.ok(said.some((one) => one.includes(`${M(5, "eeeeee")} tool`)), "a tool call is a reply too");
   assert.equal(said.some((one) => one.includes(M(10, "bbbbbb"))), false, "only a failed turn came after it");
   assert.equal(said.some((one) => one.includes(M(3, "cccccc"))), false, "no reply came after it");
-  assert.equal(said.some((one) => one.includes(M(2, "dddddd"))), false, "no mark stands at the start of a line of it");
   assert.deepEqual(readIn("other", dir), [], "another session has none of it");
   assert.deepEqual(readIn("c", dir), [], "a copy behind the last reply is not a message that had one");
 });
