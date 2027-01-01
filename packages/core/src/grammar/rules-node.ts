@@ -7,7 +7,7 @@ import { execErrors } from "./exec.ts";
 import type { ValidateEnv } from "./env.ts";
 import type { GraphError } from "./errors.ts";
 import { afterIds, ancestryIndexOf, cycleNodes, laneWallsOf, type LaneWalls } from "./graph-walk.ts";
-import { BC_ITEM_TOKEN, BUDGET_KEY, FANOUT_RACE_MIN_ITEMS, ID_ITEM_ALIAS, ID_OK, SCOPE_NODE, budgetShapeErrors, capBoundErrors, fallbackModelErrors, fanoutRaceBar, noFanout, providerErrors, reasoningLevelError, retryBlockErrors, runDirRelative, schemaCheck, wakeTierError } from "./laws.ts";
+import { BC_ITEM_TOKEN, BUDGET_KEY, FANOUT_RACE_MIN_ITEMS, ID_ITEM_ALIAS, ID_OK, SCOPE_NODE, budgetShapeErrors, capBoundErrors, fallbackModelErrors, fanoutRaceBar, firstRunKey, noFanout, providerErrors, reasoningLevelError, retryBlockErrors, runDirRelative, schemaCheck, wakeTierError } from "./laws.ts";
 import { ambiguousRefMsg, readRef } from "./refs.ts";
 import { AGENT_MODES, BEAD_CLOSE_KEYS, CONSOLIDATE_KEYS, DECLARED_EFFECT_EXTERNAL_KEYS, DECLARED_EFFECT_LOCAL_KEYS, HARVEST_POLICIES, ON_FAIL_KEYWORDS, QUORUM_MODES, REWORK_KEYS, SHAPE_PRESETS, SINGLE_CALL, SINGLE_CALL_PRESET, shapePreset } from "./types.ts";
 import { blank, isArr, isBool, isNum, isPyInt, isStr, jsonList, nodeId, obj, keysNotIn, stringWhenPresent, truthy, wrongKey, type Dict } from "./wire.ts";
@@ -30,8 +30,9 @@ const NOT_IN_ONE_CALL: readonly (readonly [key: string, why: string])[] = [
 /** For how many different unknown names in `after` the nearest steps are looked for. */
 const HINTS = 10;
 
-/** What a launch asks again of a `bead_close` that it has filled. */
-export function beadCloseErrors(n: Dict): GraphError[] {
+/** What a launch asks again of a `bead_close` once the fill is behind it; `filled` is false in the grammar, where a
+ *  `{run.KEY}` waits for a value, and true at the door, where one that still stands was given none. */
+export function beadCloseErrors(n: Dict, filled = false): GraphError[] {
   if (!("bead_close" in n)) return [];
   const bc = n["bead_close"];
   const errs: GraphError[] = [];
@@ -48,6 +49,12 @@ export function beadCloseErrors(n: Dict): GraphError[] {
   if ("actor" in bc && (blank(bc["actor"]) || !isStr(bc["actor"]))) E("bead_close.actor, when present, must be a non-empty string");
   if (!truthy(n["fanout"]) && (["id", "actor"] as const).some((k) => isStr(bc[k]) && BC_ITEM_TOKEN.test(bc[k]))) {
     E("bead_close id/actor item-token interpolation ({FIELD}) requires a fan-out node — nothing resolves the token on a solo/echo commit (drop the braces or fan the node out)");
+  }
+  if (filled) {
+    for (const f of ["store", "id", "actor"] as const) {
+      const key = isStr(bc[f]) ? firstRunKey(bc[f]) : null;
+      if (key !== null) E(`bead_close.${f} references {run.${key}}, and the launch gave no value for it: bind it in run_context, or write the value into the graph`);
+    }
   }
   return errs;
 }

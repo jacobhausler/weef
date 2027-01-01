@@ -169,6 +169,18 @@ test("a filled bead_close is judged, and each bad value is refused as its hand-w
   }
 });
 
+test("a bead_close reference with no value is refused at launch, in store, id and actor", () => {
+  for (const field of ["store", "id", "actor"] as const) {
+    const close = field === "store" ? { store: "{run.t}", id: "b" } : field === "id" ? { store: "s", id: "{run.t}" } : { store: "s", id: "b", actor: "{run.t}" };
+    const graph = { name: "close", nodes: [{ id: "a", type: "agent", goal: "work", bead_close: close }] };
+    const unfilled = open(graph, opening({}), host);
+    assert.ok("refused" in unfilled && unfilled.refused.error.includes(`bead_close.${field} references {run.t}`),
+      "refused" in unfilled ? unfilled.refused.error : `a launch without values took bead_close.${field} unfilled`);
+    const filled = open(graph, opening({ runContext: { t: "w-1" } }), host);
+    assert.ok("run" in filled, "refused" in filled ? filled.refused.error : "");
+  }
+});
+
 test("a bead_close reference in a step where takes away asks for no value and no syntax scan, and a kept one does", () => {
   const graph = (inWhere: readonly string[], id: string, declared = true) => ({
     name: "close",

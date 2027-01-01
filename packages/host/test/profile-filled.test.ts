@@ -139,4 +139,14 @@ test("a bead_close named from the run context is filled for a graph file and a s
   const byFile = await at.weef("run", bad, "--values", '{"t":"a b"}');
   assert.equal(byFile.code, 2, JSON.stringify(byFile.out));
   assert.match(byFile.out.refused.error, /bead_close\.id must contain no whitespace/u);
+
+  const bare = at.file("close-bare.json", {
+    name: "close-bare",
+    nodes: [{ id: "a", type: "agent", goal: "work", retry: { transient: 0, bounded: 0 }, bead_close: { store: "s", id: "{run.t}" } }],
+  });
+  const withoutValues = await at.weef("run", bare);
+  assert.equal(withoutValues.code, 2, JSON.stringify(withoutValues.out));
+  assert.match(withoutValues.out.refused.error, /bead_close\.id references \{run\.t\}/u);
+  const checked = await at.weef("validate", bare);
+  assert.equal(checked.code, 0, JSON.stringify(checked.out));
 });
