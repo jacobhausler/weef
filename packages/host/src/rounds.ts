@@ -133,6 +133,19 @@ export function roundsSeen(root: string, adapter: Adapter, is: (key: string) => 
   });
 }
 
+/** The key of the agent that is at work in one of these sessions now. A round that cannot be read, as one that somebody is removing, is no
+ *  agent's. */
+export function agentIn(root: string, adapter: Adapter, sessions: readonly string[]): string | undefined {
+  const heard = hears(root, adapter);
+  const keyIn = (dir: string): string | undefined => {
+    if (!roundLives(dir)) return undefined;
+    const { id, key } = JSON.parse(readFileSync(join(dir, "prompt.json"), "utf8")) as Sent;
+    return sessions.includes(heard(id).session ?? "") ? key : undefined;
+  };
+  return orElse([], () => readdirSync(root)).map((name) => orElse(undefined, () => keyIn(join(root, name)))).find((key) => key !== undefined);
+}
+const orElse = <A>(other: A, look: () => A): A => { try { return look(); } catch { return other; } };
+
 /** `args` go to every program of this harness, `home` is the one that they use, and `envOf` is what one has in its environment. */
 export function roundsIn(root: string, adapter: Adapter, args: readonly string[], envOf: (prompt: Prompt) => NodeJS.ProcessEnv, home?: string): Rounds {
   makeDir(root);

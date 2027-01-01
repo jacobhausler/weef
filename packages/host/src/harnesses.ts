@@ -6,7 +6,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import * as Effect from "effect/Effect";
 import * as Result from "effect/Result";
-import type { Adapter, Session, Talk } from "./adapter.ts";
+import type { Adapter, Placed, Session, Talk } from "./adapter.ts";
 import { readConfig, writeConfig, type Config } from "./config.ts";
 import { Refused } from "./refused.ts";
 
@@ -115,11 +115,11 @@ export const addHarness = (module: string, from: string): Effect.Effect<string, 
 });
 
 /** Every adapter of this machine that can be loaded, those in the config first. */
-const adaptersHere: Effect.Effect<readonly Adapter[], Refused> = Effect.gen(function* () {
-  const { harnesses } = yield* readConfig;
+const adaptersWith = ({ harnesses }: Config): Effect.Effect<readonly Adapter[]> => Effect.gen(function* () {
   const set = yield* Effect.forEach(Object.values(harnesses), ({ module }) => Effect.result(adapterIn(module)));
   return [...set, ...(yield* beside).values()].flatMap((one) => Result.isSuccess(one) ? [one.success] : []);
 });
+const adaptersHere: Effect.Effect<readonly Adapter[], Refused> = Effect.flatMap(readConfig, adaptersWith);
 
 /** The variables by which a program finds the session around it, of every harness here. An agent is started without them. */
 export const sessionVariables: Effect.Effect<readonly string[], Refused> = Effect.map(adaptersHere, (all) => all.flatMap(({ session }) => session === undefined ? [] : [session.env]));
@@ -144,6 +144,18 @@ export const wayTo = (owner: string): Effect.Effect<{ readonly talk: Talk; reado
     return talk === undefined ? undefined : { talk, to };
   });
 };
+
+/** The session around this process with those whose work it does, by the environment and the books of its harness. A config that cannot be
+ *  read is no reason to refuse what does not need it, and the installed harnesses are known without it. */
+export const sessionsAround: Effect.Effect<{ readonly adapter: Adapter; readonly sessions: readonly Placed[] } | undefined> = Effect.map(
+  Effect.flatMap(Effect.orElseSucceed(readConfig, (): Config => ({ harnesses: {} })), adaptersWith),
+  (all) => all.flatMap((adapter) => {
+    const id = adapter.session === undefined ? undefined : process.env[adapter.session.env];
+    const home = homeNow(adapter);
+    const sessions = id ? adapter.session?.worksFor?.({ id, ...(home === undefined ? {} : { home }) }) ?? [] : [];
+    return sessions.length === 0 ? [] : [{ adapter, sessions }];
+  })[0],
+);
 
 /** The session that asks, by the `_meta` of its MCP call or by the environment. Nothing for a person at a shell. */
 export const sessionThatAsks = (meta: Readonly<Record<string, unknown>> = {}): Effect.Effect<string | undefined, Refused> => Effect.map(adaptersHere, (all) => {

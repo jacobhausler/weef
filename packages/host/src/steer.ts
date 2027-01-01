@@ -4,6 +4,7 @@ import * as Effect from "effect/Effect";
 import * as Result from "effect/Result";
 import * as Schedule from "effect/Schedule";
 import { staleRevision, view, type Prompt, type Run, type StepView } from "@weefco/weef-core";
+import { whoAsks } from "./asker.ts";
 import { harnessOf } from "./harnesses.ts";
 import { noteOf } from "./notes.ts";
 import { inRun } from "./places.ts";
@@ -66,7 +67,7 @@ function open(run: Run | undefined, id: string, revision: number | undefined): R
 
 /** Gives a text to the agents of a step: to those at work now, and to those that start later. */
 export const steerStep = (run: string, id: string, text: string, revision?: number): Effect.Effect<Steered, Refused> => Effect.scoped(Effect.gen(function* () {
-  if (process.env["WEEF_RUN"]) return yield* Effect.fail(new Refused("an agent of a run may not write to agents: to them a text comes from the owner of the run", 2, "steer_by_agent"));
+  if ((yield* whoAsks) !== undefined) return yield* Effect.fail(new Refused("an agent of a run may not write to agents: to them a text comes from the owner of the run", 2, "steer_by_agent"));
   if (text.trim() === "") return yield* Effect.fail(new Refused("there is no text to give"));
   const dir = yield* dirOf(run);
   const store = yield* openStore(dir);

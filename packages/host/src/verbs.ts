@@ -4,9 +4,10 @@ import * as Result from "effect/Result";
 import * as Schedule from "effect/Schedule";
 import { amendment, staleRevision, type Receipt } from "@weefco/weef-core";
 import { allowedIn, NEEDED, type Yes } from "./approval.ts";
+import { whoAsks } from "./asker.ts";
 import { readConfig } from "./config.ts";
 import { dispatch } from "./dispatch.ts";
-import { keeper, RUN_ENV, tellRun } from "./driver.ts";
+import { keeper, tellRun } from "./driver.ts";
 import { harnessOf, installedHarnesses } from "./harnesses.ts";
 import { inRun, weefHome } from "./places.ts";
 import { runOf as runOfLane } from "./lanes.ts";
@@ -207,11 +208,10 @@ const receiptOf = (receipt: Receipt): Reply => ({ said: receipt, code: "refused"
 const revisionOf = ({ revision }: Request): { readonly revision?: number } => revision === undefined ? {} : { revision };
 /** An agent works for one run: it may not stop, kill, amend, retry or release that run, nor one above it in the chain of runs that started it. */
 const ownRun = (id: string, doing: string): Effect.Effect<void, Refused> => Effect.gen(function* () {
-  const own = process.env[RUN_ENV];
-  if (own === undefined || own === "") return;
+  const own = (yield* whoAsks)?.run;
   let at: string | undefined = own;
   while (at !== undefined) {
-    if (at === id) return yield* Effect.fail(new Refused(`an agent of the run in ${own} may not ${doing} the run in ${id}: it may do that only to a run that it started itself`, 2, "own_run"));
+    if (at === id) return yield* Effect.fail(new Refused(`an agent of the run in ${String(own)} may not ${doing} the run in ${id}: it may do that only to a run that it started itself`, 2, "own_run"));
     const found: Option.Option<Kept> = yield* Effect.option(runOf(at));
     at = found._tag === "Some" ? found.value.status.about.parent : undefined;
   }

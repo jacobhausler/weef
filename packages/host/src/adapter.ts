@@ -37,7 +37,11 @@ export type Adapter = {
   readonly paceS?: number;
   /** Where a program that one of its sessions starts finds the id of that session: the name of a variable, and the key in the
    *  `_meta` of an MCP call. Agents are started without the variable, so that none passes for the session around it. */
-  readonly session?: { readonly env: string; readonly meta?: string };
+  readonly session?: { readonly env: string; readonly meta?: string;
+    /** For a harness that starts the commands of a session outside the program that weef started, so that they find no variable of
+     *  ours: this session and those whose work it does, or none when the harness does not know it. By them weef tells that an agent
+     *  asks. */
+    readonly worksFor?: (of: Session) => readonly Placed[] };
   /** The variable that says which home of the harness a program uses, with its settings and its login. A run keeps the value it was
    *  started with, so a driver that somebody else starts later uses the same one. */
   readonly home?: string;
@@ -72,6 +76,9 @@ export type Objection = { readonly step: string; readonly why: string };
 /** A session of the harness, with the home it is of (`Adapter.home`) and the profile, for an agent that has one. The owner of a run has the
  *  chat with it that it was of when it started the run (`Talk.chatOf`). */
 export type Session = { readonly id: string; readonly home?: string; readonly profile?: string; readonly chat?: string };
+
+/** A session and the folder that its harness has for it. */
+export type Placed = { readonly id: string; readonly folder: string };
 
 /** Both reject with `Unreached` when the session is not to be had now, and its message says why. */
 export type Talk = {

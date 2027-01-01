@@ -2,7 +2,7 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import type { Session, Used } from "@weefco/weef";
+import type { Placed, Session, Used } from "@weefco/weef";
 import { rootOf } from "./homes.ts";
 
 export type Bill = {
@@ -124,6 +124,20 @@ export function chatNow({ id, chat }: Session, home: string): string {
   const now = old === undefined ? undefined : sessionOf(String(chat), home);
   // A client of the API may give its own session the key of a chat.
   return now !== undefined && now["source"] === old?.["source"] && keyOf(String(now["id"]), home) === chat ? String(now["id"]) : id;
+}
+
+const MARKS = ["_delegate_from", "_branched_from", "_reset_from", "_chat_adopted"].map((mark) => `json_extract(CASE WHEN json_valid(model_config) THEN model_config END, '$.${mark}')`).join(", ");
+
+/** A session and those whose work it does: the one that it is a sub-agent of, and the one that it goes on for since that was too long. Hermes
+ *  marks the first, and it marks a branch, what comes after a `/new` and a sub-agent that somebody made his chat: these have a session
+ *  before them too, and do not work for it. */
+export function worksFor(session: string, home: string): readonly Placed[] {
+  return rowsOf(home, `WITH RECURSIVE line (id, folder, source, before, sub, branch, reset, adopted) AS (
+      SELECT id, cwd, source, parent_session_id, ${MARKS} FROM sessions WHERE id = ?
+      UNION SELECT above.id, above.cwd, above.source, above.parent_session_id, ${MARKS} FROM line JOIN sessions above ON above.id = line.before
+        WHERE line.sub = above.id AND line.adopted IS NULL
+          OR above.end_reason = 'compression' AND line.source <> 'tool' AND above.id NOT IN (IFNULL(line.sub, ''), IFNULL(line.branch, ''), IFNULL(line.reset, '')))
+    SELECT id, IFNULL(folder, '') AS folder FROM line`, session).map(({ id, folder }) => ({ id: String(id), folder: String(folder) }));
 }
 
 /** Whether a session of this home has worked on the prompt with this id. */
