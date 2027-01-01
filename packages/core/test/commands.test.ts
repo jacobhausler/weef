@@ -200,6 +200,36 @@ test("an answer stands through an amendment, unless that changes its question", 
   assert.deepEqual([other.atWork, other.state("ok")], [[], "asking"]);
 });
 
+test("steps that are written with their keys in another order are the run's own, and the answer to one of them stands", () => {
+  const turned = (value: JsonValue): JsonValue => Array.isArray(value) ? value.map(turned)
+    : typeof value === "object" && value !== null ? Object.fromEntries(Object.entries(value).reverse().map(([key, one]) => [key, turned(one)])) : value;
+  const world = new World(ASKS);
+  world.tell({ do: "answer", gate: "ok", value: "yes" });
+  world.amend((graph) => { graph.nodes = turned(graph.nodes) as typeof graph.nodes; });
+  world.end("a#0");
+  assert.deepEqual(world.atWork, ["b#0@1"]);
+  // The order of what a gate offers is another matter.
+  const other = new World(ASKS);
+  other.tell({ do: "answer", gate: "ok", value: "yes" });
+  other.amend((graph) => { graph.nodes = (turned(graph.nodes) as typeof graph.nodes).map((node) => node.id === "ok" ? { ...node, options: ["no", "yes"] } : node); });
+  other.end("a#0");
+  assert.deepEqual([other.atWork, other.state("ok")], [[], "asking"]);
+
+  // A driver of any version is handed the text that it has.
+  let judged = 0;
+  for (let seed = 0; seed < 60; seed += 1) {
+    const opened = open(gauntletCase(seed, 6).graph, { ...OPENING, runDir: "/tmp/weef-commands" }, world.host);
+    if ("refused" in opened) continue;
+    const { graph } = opened.run.launch;
+    const door = amendment(opened.run, turned(graph), { env: OPENING.env });
+    assert.ok("launch" in door, "refused" in door ? JSON.stringify(door.refused) : "");
+    assert.deepEqual([door.again, door.changed], [[], undefined], String(seed));
+    assert.equal(JSON.stringify(door.launch.graph["nodes"]), JSON.stringify(graph["nodes"]), String(seed));
+    judged += 1;
+  }
+  assert.ok(judged > 30, String(judged));
+});
+
 test("an amendment with nothing in it leaves a failed run as it ended", () => {
   const world = new World(CHAIN);
   world.end("a#0", "dies").end("side#0");

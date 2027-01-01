@@ -253,7 +253,7 @@ test("a step id that the alias makes longer than 64 characters is refused, and t
 
 test("a graph with no include is itself, whatever is saved", () => {
   const graph = { nodes: [agent("a")] };
-  assert.deepEqual(withIncludes(graph, () => undefined), Result.succeed({ graph, names: [], notes: [], inner: [] }));
+  assert.deepEqual(withIncludes(graph, () => undefined), Result.succeed({ graph, names: [], notes: [], inner: [], saved: [] }));
 });
 
 test("every reference of a graph with includes made over generated ones names a step there, or one that was not there", () => {

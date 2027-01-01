@@ -107,7 +107,7 @@ Its answer is `{"all_results": [{"item", "status", "output"}], "failed_items", "
 
 What later nodes read: `answer`. With `options` also `answer_detail`, the part after the colon, and `answer_raw`. `_machine` when no person answered. For a wait also `waited_s`, and for a command `last_exit`, `stdout_tail`, `stderr_tail` and `attempt`. A `when` that reads anything else is refused.
 
-The program of `until_argv` is a full path, or a name on `PATH`, below `/usr`, `/bin`, `/sbin`, `/opt`, `~/.local/bin` or a folder that the adapter adds. A program is refused when a folder on its path is named `.worktrees`, `worktrees`, `grafts`, `lanes`, `scratch`, `tmp`, `cache` or `workflows`, because a tree that holds such a folder may move. `WEEF_ARGV_STABLE_ROOTS` sets the folders after `/opt`: a path-separated list of absolute paths. It replaces `~/.local/bin` and the folders of the adapter, so name those too when you still need them. There is no shell and nothing is filled in.
+The program of `until_argv` is a full path, or a name on `PATH`, below `/usr`, `/bin`, `/sbin`, `/opt`, `~/.local/bin` or a folder that the adapter adds. A program is refused when a folder on its path is named `.worktrees`, `worktrees`, `grafts`, `lanes`, `scratch`, `tmp`, `cache` or `workflows`, because a tree that holds such a folder may move. `WEEF_ARGV_STABLE_ROOTS` sets the folders after `/opt`: a path-separated list of absolute paths. It replaces `~/.local/bin` and the folders of the adapter, so name those too when you still need them. There is no shell; a `{run.KEY}` is filled in only for a saved graph.
 
 ## Joins and echoes
 

@@ -82,7 +82,7 @@ test("a check without values does not judge the step whose profile it made up, i
   const checked = await at.weef("validate", graph("cases", "l"));
   assert.equal(checked.code, 0, JSON.stringify(checked.out));
   assert.deepEqual((checked.out.warnings as readonly string[]).filter((line) => line.includes("not judged by the harness")),
-    ["step 'a' was not judged by the harness: its profile 'who' came from a value nobody gave"]);
+    ["step 'a' was not judged by the harness: nobody gave a value for its profile '{run.who}'"]);
 
   const unchosen = await at.weef("validate", graph("cases-other", "s"));
   assert.equal(unchosen.code, 0, JSON.stringify(unchosen.out));

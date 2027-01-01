@@ -3,7 +3,7 @@ import { existsSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import * as Effect from "effect/Effect";
 import * as Result from "effect/Result";
-import { agentLaunchOf, hostEnv, localFiles, open, toGraph, validate, view, type Opening, type Run, want } from "@weefco/weef-core";
+import { agentLaunchOf, hostEnv, localFiles, open, toGraph, view, type Opening, type Run, want } from "@weefco/weef-core";
 import type { Adapter, Judging } from "./adapter.ts";
 import { allowedIn, type Yes } from "./approval.ts";
 import { whoAsks } from "./asker.ts";
@@ -19,7 +19,7 @@ import { because, Refused } from "./refused.ts";
 import { agentOf, HARNESS_PICKS } from "./rounds.ts";
 import { runOf } from "./runs.ts";
 import { createStore, type About } from "./store.ts";
-import { bound, guessedProfiles, keysOf, paramsOf, valuesIn, type Context } from "./values.ts";
+import { keysOf, paramsOf, valuesIn, type Context } from "./values.ts";
 
 export type Launch = {
   readonly on?: string | undefined;
@@ -140,22 +140,19 @@ export const refuseJudged = ({ name, judge }: Adapter, graph: Run["launch"]["gra
     : Effect.fail(new Refused(`${name} cannot start this now: ${why.map((one) => `step '${one.step}': ${one.why}`).join("; ")}`, 2, "harness_cannot", { errors: why.map((one) => ({ node: one.step, msg: one.why })) }));
 });
 
-const asWritten = (graph: unknown, env: Opening["env"], inner?: readonly Inner[]): Effect.Effect<void, Refused> => Effect.suspend(() => {
-  const said = validate(graph, env);
-  if (said.ok) return Effect.void;
-  const errors = said.errors as No["errors"];
-  return Effect.fail(refusedBy({ errorType: "graph_invalid", error: `graph invalid: ${wordsOf(errors[0])}`, errors }, inner));
-});
+/** The ids of the steps whose every text core fills: all of a saved graph, or the saved steps of a graph that includes them. */
+const everyTextOf = ({ from, saved }: Pick<Source, "from" | "saved">): true | readonly string[] | undefined =>
+  from !== undefined ? true : saved.length === 0 ? undefined : saved;
 
-/** Every key of a graph from the library has to get a value: nobody reads its text before it runs. */
-const handedOf = ({ graph, from, includes, inner }: Pick<Source, "graph" | "from" | "includes" | "inner">, values: Context | undefined, env: Opening["env"]): Effect.Effect<{ readonly graph: unknown; readonly context: Context | undefined }, Refused> =>
-  !isObject(graph) || (from === undefined && includes.length === 0) ? Effect.succeed({ graph, context: values })
-    : Effect.andThen(asWritten(graph, env, inner), Effect.suspend(() => Effect.fromResult(bound(graph, values))));
+/** A map with no value in it is no word to a graph from the library, which may have a default for each. */
+const handed = (values: Context | undefined, every: ReturnType<typeof everyTextOf>): Context | undefined =>
+  every !== undefined && isObject(values) && Object.keys(values).length === 0 ? undefined : values;
 
 /** What is no graph at all is for the door to say. */
 export const sourceIn = (data: unknown): Effect.Effect<Source, Refused> => Effect.suspend(() => {
   const entry = inEntry(data);
-  return "broken" in entry ? Effect.succeed<Source>({ graph: data, meta: {}, includes: [], notes: [] }) : Effect.map(whole(entry.graph), ({ graph, names, notes, inner }): Source => ({ graph, meta: entry.meta, includes: names, notes, inner }));
+  return "broken" in entry ? Effect.succeed<Source>({ graph: data, meta: {}, includes: [], notes: [], saved: [] })
+    : Effect.map(whole(entry.graph), ({ graph, names, notes, inner, saved }): Source => ({ graph, meta: entry.meta, includes: names, notes, inner, saved }));
 });
 
 const modelOf = (said: string | undefined): Effect.Effect<Opening["model"], Refused> => {
@@ -173,25 +170,23 @@ export const judged = (source: Source, launch: Launch, dir = join(runsRoot(), "n
   const { adapter } = yield* harnessOf(launch.on);
   const { name, guesses, values = guesses, concurrency } = launch;
   const home = homeNow(adapter);
-  const here = yield* envOf(adapter, source.graph, home);
-  const has = here.serves?.profile ?? [];
-  const rendered = guesses === undefined || has.length === 0 || !isObject(source.graph) ? [] : guessedProfiles(source.graph, guesses);
-  const env = rendered.length === 0 ? here : { ...here, serves: { ...here.serves, guessedProfiles: rendered } };
-  const { graph, context } = yield* handedOf(source, values, env);
+  const { graph } = source;
+  const every = everyTextOf(source);
+  const context = handed(values, every);
+  const env = yield* envOf(adapter, graph, home);
   yield* refuseFolded(graph, weefHome(), diskHere);
   const { seen: runDir } = inRun(dir);
   const unkept = adapter.unkept?.(runDir);
   const made = open(graph, {
     env, runDir, model: yield* modelOf(launch.model),
-    args: { ...(name === undefined ? {} : { name }), ...(concurrency === undefined ? {} : { concurrency }), ...(context === undefined ? {} : { runContext: context as string }) },
+    args: { ...(name === undefined ? {} : { name }), ...(concurrency === undefined ? {} : { concurrency }), ...(context === undefined ? {} : { runContext: context as string }), ...(every === undefined ? {} : { everyText: every }), ...(guesses === undefined ? {} : { guessedKeys: Object.keys(guesses) }) },
   }, { nowMs: Date.now(), draw: Math.random, files: localFiles(runDir), seats: [], ...(unkept === undefined ? {} : { unkept }) });
   if ("refused" in made) return yield* Effect.fail(refusedBy(made.refused, source.inner));
   yield* refuseUnserved(adapter, made.run.launch.graph, made.run.launch.model);
-  // The adapter would look into the home of a profile that a check made up.
+  // The adapter would look into the home of a profile, and a check that nobody gave values to knows none for a `{run.KEY}`.
   const nodes = made.run.launch.graph["nodes"] as readonly Json[];
-  const guessed = (node: Json): boolean => rendered.some(({ step, profile }) => step === node["id"] && profile === node["profile"]);
-  const leftOut = nodes.filter(guessed);
-  yield* refuseJudged(adapter, { ...made.run.launch.graph, nodes: nodes.filter((node) => !guessed(node)) } as Run["launch"]["graph"], { home, runDir, starts: () => true, isQuiet: true });
+  const leftOut = nodes.filter(({ profile }) => typeof profile === "string" && profile.includes("{run."));
+  yield* refuseJudged(adapter, { ...made.run.launch.graph, nodes: nodes.filter((node) => !leftOut.includes(node)) } as Run["launch"]["graph"], { home, runDir, starts: () => true, isQuiet: true });
   const params = isObject(source.graph) ? paramsOf(source.graph, undefined) : {};
   const unused = isObject(values) ? Object.keys(values).filter((key) => !Object.hasOwn(params, key)) : [];
   const now = view(made.run);
@@ -204,7 +199,7 @@ export const judged = (source: Source, launch: Launch, dir = join(runsRoot(), "n
       ...(absent === undefined ? [] : [absent]),
       ...source.notes, ...(unused.length === 0 ? [] : [`values: no text of the graph uses ${unused.join(", ")}`]),
       // The steps the adapter would look into the home of were left out of its judge, and their other harness checks did not run.
-      ...(adapter.judge === undefined ? [] : leftOut.map((node) => `step '${String(node["id"])}' was not judged by the harness: its profile '${String(node["profile"])}' came from a value nobody gave`)),
+      ...(adapter.judge === undefined ? [] : leftOut.map((node) => `step '${String(node["id"])}' was not judged by the harness: nobody gave a value for its profile '${String(node["profile"])}'`)),
       ...made.warnings.map((row) => typeof row === "string" ? row : wordsOf(row)), ...(now.state === "over" ? [`the run is over as soon as it starts: ${now.why}${said === undefined ? "" : `: ${said}`}`] : []),
     ],
   };
@@ -281,7 +276,7 @@ type AmendTold = {
   readonly whole?: boolean | undefined;
 };
 
-type AmendArgs = { readonly name?: string; readonly concurrency?: number; readonly itemConcurrency?: number; readonly runContext?: string | Record<string, never> };
+type AmendArgs = { readonly name?: string; readonly concurrency?: number; readonly itemConcurrency?: number; readonly runContext?: string | Record<string, never>; readonly everyText?: true | readonly string[] };
 
 /** Whether a graph has the text of a launch in it already, as one has that was saved from its run: core puts it at the end of a context. */
 const holds = (graph: Readonly<Record<string, unknown>>, seed: string): boolean =>
@@ -289,7 +284,7 @@ const holds = (graph: Readonly<Record<string, unknown>>, seed: string): boolean 
 
 /** Another graph for a run, as `amendment` of core takes it: with the values, name and width the run was started with where the
  * call and the new graph say none. */
-export const amending = ({ from, name, values, seed }: About, was: Json, data: unknown, env: Opening["env"], told: AmendTold = {}): Effect.Effect<{ readonly graph: unknown; readonly args: AmendArgs; readonly inner?: readonly Inner[] | undefined }, Refused> => Effect.gen(function* () {
+export const amending = ({ from, name, values, seed }: About, was: Json, data: unknown, told: AmendTold = {}): Effect.Effect<{ readonly graph: unknown; readonly args: AmendArgs; readonly inner?: readonly Inner[] | undefined }, Refused> => Effect.gen(function* () {
   const source = yield* sourceIn(data);
   if (!isObject(source.graph)) return { graph: source.graph, args: {} };
   const { graph: next } = source;
@@ -298,7 +293,8 @@ export const amending = ({ from, name, values, seed }: About, was: Json, data: u
     return yield* Effect.fail(new Refused(`the graph uses {run.${strange.join("}, {run.")}}, and the run was started without a value for that: write the value into the graph`, 2, "amend_value_missing"));
   }
   const old = told.whole === true && isObject(was) ? was : {};
-  const { graph, context } = yield* handedOf({ ...source, ...(from === undefined ? {} : { from }) }, told.whole !== true || seed === undefined || holds(next, seed) ? values : seed, env);
+  const every = everyTextOf({ ...source, ...(from === undefined ? {} : { from }) });
+  const context = handed(told.whole !== true || seed === undefined || holds(next, seed) ? values : seed, every);
   const widthOf = (key: "concurrency" | "item_concurrency"): number | undefined => Object.hasOwn(next, key) || typeof old[key] !== "number" ? undefined : old[key];
   // Without a name from the launch, the run is called what its graph is.
   const keptName = told.name ?? (name !== undefined && typeof old["name"] === "string" ? old["name"] : undefined);
@@ -309,6 +305,7 @@ export const amending = ({ from, name, values, seed }: About, was: Json, data: u
     ...(keptWidth === undefined ? {} : { concurrency: keptWidth }),
     ...(keptItems === undefined ? {} : { itemConcurrency: keptItems }),
     ...(context === undefined ? {} : { runContext: context as string | Record<string, never> }),
+    ...(every === undefined ? {} : { everyText: every }),
   };
-  return { graph, args, inner: source.inner };
+  return { graph: next, args, inner: source.inner };
 });

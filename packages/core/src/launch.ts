@@ -1,13 +1,14 @@
 // The launch door: what happens between validation and the run directory; what cannot be honored is
 // refused with a named class, never silently accepted.
-import type { GateProgram } from "./grammar/edges.ts";
+import { bakeDefaults } from "./grammar/bake.ts";
+import { checkErrors, type GateProgram, type NodeCtx } from "./grammar/edges.ts";
 import type { OwnerCaps, ValidateEnv } from "./grammar/env.ts";
 import { graphCeilingRefusal, graphErrorAddress, graphErrorRow, unreadableJsonRefusal } from "./grammar/errors.ts";
 import type { GraphError, GraphWarning } from "./grammar/errors.ts";
 import { waitersOn } from "./grammar/graph-walk.ts";
 import { beadCloseErrors } from "./grammar/rules-node.ts";
 import { judge, routeNodes } from "./grammar/validate.ts";
-import { operativeEntries, referKeys, renderOperative } from "./grammar/runrefs.ts";
+import { filledEntries, operativeEntries, referKeys, renderOperative } from "./grammar/runrefs.ts";
 import { pyList, pyRepr, type MutableJsonObject } from "./json.ts";
 import { arr, isNum, isStr, obj } from "./grammar/wire.ts";
 import { LANE_WIDTH_KEYS, RUN_KEY_OK, RUN_REF, firstRunKey, laneWidths } from "./grammar/laws.ts";
@@ -42,9 +43,9 @@ type LaunchErrorType =
   | "host_bound_key"
   /** `rework` is grammar-legal and wf/1 is acyclic: the loop is not wired. */
   | "engine_loop_not_wired"
-  /** A `{run.KEY}` survived the render in a surface it never touches: fixed argv. */
+  /** A `{run.KEY}` is left in the argv of a check: only a saved graph fills that, and only from its values. */
   | "unbound_run_ref"
-  /** The `params` contract, with every violation in it. */
+  /** The `params` contract, with every violation in it, or the graph that it chose is not valid. */
   | "params_contract"
   /** A seed (string) binding was handed a graph with a `run_context` contract. */
   | "run_context_contract_seed"
@@ -75,13 +76,36 @@ type LaunchResult =
 
 const fail = (refusal: LaunchRefusal): LaunchResult => ({ ok: false, ...refusal });
 
+/** What no value of a launch can repair in the graph that was chosen, and is said before one is asked for: a profile or model that
+ *  is wrong as it is written, a `{run.KEY}` in a check that this launch never fills or in a path that leads to no program whatever it
+ *  says, and a key that this harness does not serve. */
+function beyondValues(graph: MutableJsonObject, env: ValidateEnv, every: LaunchArgs["everyText"], invalid: typeof graphInvalid): LaunchRefusal | null {
+  const routed = routeNodes(structuredClone(graph), env, (_step, _field, text) => firstRunKey(text) !== null);
+  if (!routed.ok) return graphInvalid(routed.errors);
+  return checkRefusal(graph, env, (step) => fillsAll(step, every), invalid) ?? unservedKeys(graph, env) ?? reworkRefusal(graph);
+}
+
+/** What is wrong in the checks of a graph, whatever is given to a `{run.KEY}` of theirs that still `waits` for its value. */
+function checkRefusal(graph: MutableJsonObject, env: ValidateEnv, waits: NodeCtx["waits"], invalid: typeof graphInvalid): LaunchRefusal | null {
+  const unbound = unboundArgvRefs(graph, waits);
+  if (unbound !== null) return unbound;
+  const paths = nodesOf(graph).flatMap((node) => checkErrors(node, env));
+  return paths.length > 0 ? invalid(some(paths)) : null;
+}
+
 /** What a launch may say. `name` overrides the graph's own; the two widths are refused when the graph
- *  already declares them; `runContext` is a map of bindings or a seed note. */
+ *  already declares them; `runContext` is a map of bindings or a seed note. `everyText` fills a `{run.KEY}` also
+ *  where a launch leaves it as its author wrote it, in an echo's `output`, a gate's `options` and `default_option` and a check's
+ *  `until_argv`: `true` for a saved graph, or the ids of the saved steps of a graph that includes them. `guessedKeys` are the keys
+ *  of `runContext` whose values a check made up for a graph that nobody gave any: they serve the choice of `where` and `by`, and
+ *  each `{run.KEY}` of theirs stays as it is written, so that nothing made up is judged or named. */
 export type LaunchArgs = {
   readonly name?: string;
   readonly concurrency?: number;
   readonly itemConcurrency?: number;
   readonly runContext?: JsonObject | string;
+  readonly everyText?: true | readonly string[];
+  readonly guessedKeys?: readonly string[];
 };
 
 /** The value a graph file holds, for `open` to judge, or why the file is not read: more bytes than a graph may have, which
@@ -99,13 +123,18 @@ export function parseGraph(name: string, text: string): { readonly graph: unknow
 /** Turn the submitted graph into the graph that runs, plus its bindings; every `params` violation arrives
  *  in ONE refusal, not one per field. */
 export function materialize(input: unknown, args: LaunchArgs, env: ValidateEnv): LaunchResult {
-  const submitted = judge(input, env);
+  // A text that this launch fills says nothing yet, so what depends on it is judged once it is filled. A place that the fill leaves
+  // open is not judged at all: it is for a value that nobody gave yet.
+  const waits: NodeCtx["waits"] = (step, _field, text) => fillsAll(step, args.everyText) && firstRunKey(text) !== null;
+  let open: ReadonlySet<string> = new Set();
+  const isOpen: NodeCtx["waits"] = (step, field) => open.has(placeOf(step, field));
+  const submitted = judge(input, env, { waits });
   if (!submitted.ok) return fail(graphInvalid(submitted.errors));
-  // Two readings of the accepted document: `asRead` in the bytes it arrived in, `concrete` with the
-  // defaults baked. Neither is the typed `Graph`, whose `when` AST would fingerprint wrong.
+  // Each of the two readings of `judged`, `document` in the bytes it arrived in and `baked` with the defaults in it, is a
+  // wire document and not the typed `Graph`, whose `when` AST would fingerprint wrong.
   const asRead: MutableJsonObject = structuredClone(submitted.document);
-  let concrete: MutableJsonObject = structuredClone(submitted.baked);
-  let { programs } = submitted;
+  // The graph as it stands after the last change, with its warnings: a node a `where` drops warns of nothing.
+  let judged = submitted;
 
   // The launch widths join the graph channel BEFORE the law runs, so the shape and cap law applies
   // unchanged. Co-declaring a key with the graph is refused, not silenced.
@@ -121,17 +150,15 @@ export function materialize(input: unknown, args: LaunchArgs, env: ValidateEnv):
   if (LANE_WIDTH_KEYS.some((key) => argWidths[key] !== undefined)) {
     // A merged width can break the graph (`concurrency: 0`); the graph law catches it and the answer
     // carries the bytes that law finished.
-    const merged = judge(asRead, env);
+    const merged = judge(asRead, env, { waits });
     if (!merged.ok) return fail(graphInvalid(merged.errors));
-    concrete = structuredClone(merged.baked);
-    programs = merged.programs;
+    judged = merged;
   }
 
-  const named = args.name ?? concrete["name"] ?? "workflow";
+  const named = args.name ?? asRead["name"] ?? "workflow";
   if (!isStr(named) || named.trim() === "") {
     return fail(single("run_name", "run name must be a non-empty string", "name"));
   }
-  concrete["name"] = named;
 
   const told: RunContextTold | undefined =
     args.runContext === undefined
@@ -142,53 +169,100 @@ export function materialize(input: unknown, args: LaunchArgs, env: ValidateEnv):
   let binding: RunContextTold | undefined = told;
   let stamped: Record<string, string> | undefined;
 
-  if (concrete["params"] !== undefined) {
-    const seam = resolveParams(concrete, told);
+  const invalid = asRead["params"] === undefined ? graphInvalid : chosenInvalid;
+  if (asRead["params"] !== undefined) {
+    const seam = resolveParams(asRead, told, env, args);
     if ("refusal" in seam) return fail(seam.refusal);
-    concrete = seam.graph;
-    const patched = judge(concrete, env, { authored: false });
-    if (!patched.ok) {
-      return {
-        ok: false,
-        errorType: "params_contract",
-        error: `params contract: materialized graph invalid — ${graphErrorRow(patched.errors[0])}`,
-        errors: some(patched.errors.map((row) => ({ ...row, msg: `materialized graph invalid: ${row.msg}` }))),
-      };
-    }
-    programs = patched.programs;
+    // The choice was made in the graph as it is written, so the defaults and presets are those of what was chosen.
+    const patched = judge(seam.graph, env, { baked: seam.baked, waits });
+    if (!patched.ok) return fail(invalid(patched.errors));
+    judged = patched;
     binding = { kind: "map", map: seam.binding };
     stamped = seam.binding;
-  } else if (concrete["run_context"] !== undefined) {
-    const filled = fillContract(obj(concrete["run_context"]) as MutableJsonObject, told);
-    if ("refusal" in filled) return fail(filled.refusal);
-    binding = filled.binding === undefined ? undefined : { kind: "map", map: filled.binding };
+  }
+  let concrete: MutableJsonObject = { ...structuredClone(judged.baked), name: named };
+  const hopeless = beyondValues(concrete, env, args.everyText, invalid);
+  if (hopeless !== null) return fail(hopeless);
+  if (stamped === undefined) {
+    const contract = obj(concrete["run_context"]) as MutableJsonObject | undefined;
+    // Every text that is filled has a value, as the contract's own keys have, and one refusal names all that lack one.
+    if (args.everyText !== undefined && !(contract !== undefined && told?.kind === "seed")) {
+      const given = { ...obj(contract?.["defaults"]), ...(told?.kind === "map" ? told.map : {}) };
+      const wanted = new Set([...filledKeys(concrete, args.everyText), ...arr(contract?.["required"]).filter(isStr)]);
+      const missing = [...wanted].filter((key) => !Object.hasOwn(given, key)).sort();
+      if (missing.length > 0) {
+        return fail({
+          errorType: "missing_run_context_keys",
+          error: `run_context must bind non-empty string values for: ${missing.join(", ")}; refused before any write or spawn`,
+          errors: some(missing.map((key) => ({ node: null, field: key, msg: `{run.${key}} has no value` }))),
+        });
+      }
+    }
+    if (contract !== undefined) {
+      const filled = fillContract(contract, told);
+      if ("refusal" in filled) return fail(filled.refusal);
+      binding = filled.binding === undefined ? undefined : { kind: "map", map: filled.binding };
+    }
   }
 
+  if (args.everyText !== undefined) delete concrete["run_context"];
   if (binding !== undefined) {
-    const bound = bindRunContext(concrete, binding);
+    const bound = bindRunContext(concrete, binding, args);
     if ("refusal" in bound) return fail(bound.refusal);
-    concrete = bound.graph;
+    ({ graph: concrete, open } = bound);
+    if (args.everyText !== undefined) {
+      // The rules hold for what the texts say now.
+      const after = judge(concrete, env, { authored: false, baked: concrete, waits: isOpen });
+      if (!after.ok) return fail(invalid(after.errors));
+      judged = after;
+    }
   }
 
   // Filling is behind us whether or not a binding came: a bead_close ref still standing was given no value.
-  const closes = nodesOf(concrete).flatMap((n) => beadCloseErrors(n, env.serves?.bead_close === true));
+  const closes = nodesOf(concrete).flatMap((n) => beadCloseErrors(n, isOpen));
   if (closes.length > 0) return fail(graphInvalid(some(closes)));
 
   // After filling, so a profile a run context names is judged by what it came out as.
-  const routed = routeNodes(concrete, env);
+  const routed = routeNodes(concrete, env, isOpen);
   if (!routed.ok) return fail(graphInvalid(routed.errors));
 
-  for (const refusal of [unboundArgvRefs(concrete), unservedKeys(concrete, env), reworkRefusal(concrete)]) {
-    if (refusal !== null) return fail(refusal);
-  }
+  const wrong = checkRefusal(concrete, env, isOpen, invalid);
+  if (wrong !== null) return fail(wrong);
 
+  const strings = submitted.warnings.filter((row): row is string => typeof row === "string");
+  const rows = judged.warnings.filter((row): row is GraphWarning => typeof row !== "string");
   return {
     ok: true,
-    warnings: [...submitted.warnings, ...cutWidths(concrete, env.caps)],
+    warnings: [...strings, ...rows, ...keptRefs(concrete, args.everyText), ...cutWidths(concrete, env.caps)],
     graph: concrete,
-    programs,
+    programs: judged.programs,
     bindings: stamped,
   };
+}
+
+/** How many places a warning names before it only counts the rest: an agent pays for what it reads. */
+const NAMED = 30;
+
+/** Says where a `{run.KEY}` stays in a `when`, in what a gate offers or in what an echo says, one warning for each reason. Whoever
+ *  writes one there wants it filled, and nothing else would say that it is not: a `when` is only never met. */
+function keptRefs(graph: MutableJsonObject, every: LaunchArgs["everyText"]): readonly GraphWarning[] {
+  const kept = (textsOf: (node: MutableJsonObject) => readonly { readonly field: string; readonly text: string }[], why: string): readonly GraphWarning[] => {
+    const places = nodesOf(graph).flatMap((node) => textsOf(node).flatMap(({ field, text }) => {
+      const refs = new Set([...text.matchAll(RUN_REF)].flatMap(([ref, key = ""]) => RUN_KEY_OK.test(key) ? [ref] : []));
+      return refs.size === 0 ? [] : [`${String(node["id"])}.${field} (${[...refs].join(", ")})`];
+    }));
+    const more = places.length - NAMED;
+    return places.length === 0 ? []
+      : [{ node: null, field: "run_ref", msg: `a {run.KEY} stays as it is written in ${places.slice(0, NAMED).join(", ")}${more > 0 ? ` and ${String(more)} more` : ""}: ${why}` }];
+  };
+  return [
+    ...kept(({ when }) => isStr(when) ? [{ field: "when", text: when }] : [],
+      "no graph fills a `when`. In a saved graph an option or a text output that it compares with has the value in it, so the two are never equal: compare with an option that has no value in it, or write the value in"),
+    ...kept((node) => fillsAll(String(node["id"]), every) ? [] : operativeEntries(node).filter(({ role }) => role === "literal"),
+      "only a saved graph has such a place filled, so save this graph and start the saved one, or write the value in"),
+    ...kept(({ type, output }) => type === "echo" && output !== undefined && !isStr(output) ? [{ field: "output", text: JSON.stringify(output) }] : [],
+      "an output is filled only where it is one text, so write the value in"),
+  ];
 }
 
 /** Says that the graph gets less than it asks for. Nothing else would: the run is only slower, and a fan-out that does not
@@ -209,11 +283,12 @@ function cutWidths(graph: JsonObject, caps: OwnerCaps): readonly GraphWarning[] 
  *  `{run.*}` itself; a map is substituted into the text before the rules read it. */
 type RunContextTold = { readonly kind: "seed"; readonly seed: string } | { readonly kind: "map"; readonly map: JsonObject };
 
-type Seam = { readonly graph: MutableJsonObject; readonly binding: Record<string, string> } | { readonly refusal: LaunchRefusal };
+/** `graph` is what was chosen as it is written, and `baked` the same with the defaults and presets of its steps in it. */
+type Seam = { readonly graph: MutableJsonObject; readonly baked: MutableJsonObject; readonly binding: Record<string, string> } | { readonly refusal: LaunchRefusal };
 
 /** The contract resolved into the effective binding and the seam-free graph, with EVERY violation in
  *  one refusal, in order: unknown keys, the declared ones, materialization, totality on the final graph. */
-function resolveParams(graph: MutableJsonObject, told: RunContextTold | undefined): Seam {
+function resolveParams(graph: MutableJsonObject, told: RunContextTold | undefined, env: ValidateEnv, { everyText: every, guessedKeys = [] }: LaunchArgs): Seam {
   if (told?.kind === "seed") {
     return { refusal: violationRefusal([{ slot: "run_context", msg: "a seed (string) binding cannot satisfy a params contract — pass a map" }]) };
   }
@@ -281,6 +356,10 @@ function resolveParams(graph: MutableJsonObject, told: RunContextTold | undefine
     flag("*", "where gates removed every node — this binding launches an empty graph");
     return { refusal: violationRefusal(violations) };
   }
+  // A choice that is wrong says nothing of the steps, and one that nobody made nothing of those it would change: what the
+  // harness refuses of them is no answer yet.
+  const chose = violations.length === 0;
+  const settled = kept.filter((n) => Object.keys(obj(n["by"]) ?? {}).every((slot) => Object.hasOwn(eff, slot)));
   for (const n of kept) {
     const by = obj(n["by"]);
     if (by !== undefined) {
@@ -296,24 +375,30 @@ function resolveParams(graph: MutableJsonObject, told: RunContextTold | undefine
     delete n["by"];
   }
 
+  const { params: _contract, ...rest } = graph;
+  const concrete: MutableJsonObject = { ...rest, nodes: kept };
+  const baked = (nodes: MutableJsonObject[]): MutableJsonObject => bakeDefaults({ ...rest, nodes });
+
   // The totality pass asks the owner of the `{run.KEY}` enumeration, over the MATERIALIZED graph: a
   // reference that lived only in an unchosen `by` case counts for nothing — which is the point.
-  const finalRefs = referKeys({ ...graph, nodes: kept });
+  const finalRefs = referKeys(concrete);
   for (const slot of Object.keys(params).sort()) {
     const d = obj(params[slot]) ?? {};
     if (Object.hasOwn(eff, slot)) {
-      if (!finalRefs.has(slot) && !(d["kind"] === "tune" && gateParams.has(slot))) {
+      if (!finalRefs.has(slot) && !(d["kind"] === "tune" && gateParams.has(slot)) && !guessedKeys.includes(slot)) {
         flag(slot, "value supplied but the launched graph never binds it (the where/by materialization removed its only reference) — a bound value must be built");
       }
     } else if (d["kind"] === "pin" && finalRefs.has(slot)) {
       flag(slot, "required pin is unbound — pin slots carry run content and are never defaulted");
+    } else if (d["kind"] === "tune" && filledKeys(baked(kept), every).has(slot)) {
+      flag(slot, "required tune is unbound, and it has no default");
     }
   }
-  if (violations.length > 0) return { refusal: violationRefusal(violations) };
+  if (violations.length > 0) {
+    return { refusal: (chose ? beyondValues(baked(settled), env, every, chosenInvalid) : null) ?? violationRefusal(violations) };
+  }
 
-  const concrete: MutableJsonObject = { ...graph, nodes: kept };
-  delete concrete["params"];
-  return { graph: concrete, binding: eff };
+  return { graph: concrete, baked: baked(kept), binding: eff };
 }
 
 function violationRefusal(violations: readonly { readonly slot: string; readonly msg: string }[]): LaunchRefusal {
@@ -347,11 +432,22 @@ function fillContract(contract: MutableJsonObject, told: RunContextTold | undefi
   return { binding: Object.keys(eff).length > 0 ? eff : undefined };
 }
 
-type Bound = { readonly graph: MutableJsonObject } | { readonly refusal: LaunchRefusal };
+/** `open` is where a `{run.KEY}` of a made-up value stays, for a launch to fill. One that a value brought is filled by none, so a
+ *  place that has such a one is not open. */
+type Bound = { readonly graph: MutableJsonObject; readonly open: ReadonlySet<string> } | { readonly refusal: LaunchRefusal };
 
-/** A seed appends to every first-wave agent and may not leave a reference dangling; a map
- *  substitutes once over the render surface and never re-interpolates. */
-function bindRunContext(graph: MutableJsonObject, told: RunContextTold): Bound {
+const placeOf = (step: string, field: string): string => `${step} ${field}`;
+
+const fillsAll = (step: string, every: LaunchArgs["everyText"]): boolean => every === true || (Array.isArray(every) && every.includes(step));
+
+/** The keys of the texts that a launch with `every` fills. */
+const filledKeys = (graph: JsonObject, every: LaunchArgs["everyText"]): Set<string> => new Set(nodesOf(graph).flatMap((node) =>
+  filledEntries(node, fillsAll(String(node["id"]), every)).flatMap(({ text }) => [...text.matchAll(RUN_REF)].map(([, key = ""]) => key))));
+
+/** A seed appends to every first-wave agent and may not leave a reference dangling; a map substitutes once over
+ *  the surface its launch fills and never re-interpolates. `everyText` names the nodes whose every operative text a
+ *  saved graph fills, besides the render surface every launch fills. */
+function bindRunContext(graph: MutableJsonObject, told: RunContextTold, { everyText: every, guessedKeys = [] }: LaunchArgs): Bound {
   const nodes = nodesOf(graph);
   const bad = (msg: string): Bound => ({ refusal: single("run_context_binding", msg, "run_context") });
 
@@ -386,7 +482,7 @@ function bindRunContext(graph: MutableJsonObject, told: RunContextTold): Bound {
       return n;
     });
     if (seeded === 0) return bad("run_context seed requires at least one first-wave agent");
-    return { graph: { ...graph, nodes: next } };
+    return { graph: { ...graph, nodes: next }, open: new Set() };
   }
 
   const launch = told.map;
@@ -400,15 +496,22 @@ function bindRunContext(graph: MutableJsonObject, told: RunContextTold): Bound {
     binding[key] = value;
   }
 
-  const render = (text: string, fanout: boolean): string => {
+  const open = new Set<string>();
+  const render = (text: string, fanout: boolean, place: string): string => {
     const used = new Set<string>();
+    let left = 0;
     const out = text.replace(RUN_REF, (whole, key: string) => {
       if (!RUN_KEY_OK.test(key)) throw new BindingError(`run_context malformed reference ${pyRepr(whole)}`);
       const value = binding[key];
       if (value === undefined) throw new BindingError(`run_context missing key ${pyRepr(key)} for ${pyRepr(whole)}`);
+      if (guessedKeys.includes(key)) {
+        left += 1;
+        return whole;
+      }
       used.add(key);
       return value;
     });
+    if (left > 0 && [...out.matchAll(RUN_REF)].length === left) open.add(place);
     if (fanout) {
       for (const key of used) {
         const value = binding[key] as string;
@@ -421,8 +524,11 @@ function bindRunContext(graph: MutableJsonObject, told: RunContextTold): Bound {
   };
 
   try {
-    const next = nodes.map((raw): JsonValue => renderOperative(raw, render));
-    return { graph: { ...graph, nodes: next } };
+    const next = nodes.map((raw): JsonValue => {
+      const step = String(raw["id"]);
+      return renderOperative(raw, (text, fanout, field) => render(text, fanout, placeOf(step, field)), fillsAll(step, every));
+    });
+    return { graph: { ...graph, nodes: next }, open };
   } catch (failure) {
     if (failure instanceof BindingError) return bad(failure.message);
     throw failure;
@@ -431,25 +537,25 @@ function bindRunContext(graph: MutableJsonObject, told: RunContextTold): Bound {
 
 class BindingError extends Error {}
 
-function firstRef(node: MutableJsonObject, role: "render" | "argv"): readonly [string, string] | null {
+function firstRef(node: MutableJsonObject, role: "render" | "argv", skip: (field: string, text: string) => boolean = () => false): readonly [string, string] | null {
   for (const entry of operativeEntries(node)) {
-    if (entry.role !== role) continue;
+    if (entry.role !== role || skip(entry.field, entry.text)) continue;
     const key = firstRunKey(entry.text);
     if (key !== null) return [entry.field, key];
   }
   return null;
 }
 
-/** The render never touches command argv, so a `{run.KEY}` left in a fixed argv element reaches the
- *  machine as a literal token — refused naming the node and field. */
-function unboundArgvRefs(graph: MutableJsonObject): LaunchRefusal | null {
-  const why = "run_context renders goals, contexts, questions and profile only, never command argv; "
+/** A `{run.KEY}` that is still in an argv element, in a graph file or out of a value, would reach the machine as
+ *  a literal token — refused naming the node and field. One that `waits` for its value is left alone. */
+function unboundArgvRefs(graph: MutableJsonObject, waits: NodeCtx["waits"]): LaunchRefusal | null {
+  const why = "run_context fills a check's argv only in a saved graph, and leaves a value that holds a reference as it is; "
     + "write the value into the argv element literally (or hand it to the probe through a file); "
     + "refused before any write or spawn";
   for (const node of nodesOf(graph)) {
-    const hit = firstRef(node, "argv");
-    if (hit === null) continue;
     const id = String(node["id"]);
+    const hit = firstRef(node, "argv", (field, text) => waits(id, field, text));
+    if (hit === null) continue;
     // The field label is the path with its index bracketed; the carrier is that label with the
     // trailing index stripped off.
     const carrier = hit[0].replace(/\[\d+\]$/, "");
@@ -516,6 +622,15 @@ function some(rows: readonly GraphError[]): NonEmpty<GraphError> {
 
 function graphInvalid(errors: NonEmpty<GraphError>): LaunchRefusal {
   return { errorType: "graph_invalid", error: `graph invalid: ${graphErrorRow(errors[0])}`, errors };
+}
+
+/** A fault of the graph that was chosen out of one with `params`: another choice may be without it. */
+function chosenInvalid(errors: NonEmpty<GraphError>): LaunchRefusal {
+  return {
+    errorType: "params_contract",
+    error: `params contract: materialized graph invalid — ${graphErrorRow(errors[0])}`,
+    errors: some(errors.map((row) => ({ ...row, msg: `materialized graph invalid: ${row.msg}` }))),
+  };
 }
 
 /** One row, one message: the refusals that name exactly one field and nothing else. */

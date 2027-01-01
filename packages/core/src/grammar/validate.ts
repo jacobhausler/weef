@@ -1,7 +1,7 @@
 import type { GraphError, GraphWarning, ResolvedRoutes, ValidateResult } from "./errors.ts";
 import { DoorFault } from "./errors.ts";
 import type { ValidateEnv } from "./env.ts";
-import type { GateProgram } from "./edges.ts";
+import type { GateProgram, NodeCtx } from "./edges.ts";
 import type { NonEmpty } from "./types.ts";
 import { obj, type Dict } from "./wire.ts";
 import { knobErrors, structuralErrors } from "./rules-graph.ts";
@@ -11,6 +11,7 @@ import { graphNodeErrors } from "./rules-node.ts";
 import { nonEmpty, parse, toGraph } from "./parse.ts";
 import { lintWarnings, p95Warnings, s12Warnings, wallInvariantWarnings } from "./advisories.ts";
 import { modelPolicyRows, profileErrors, resolveModels, routeIntentRows } from "./models.ts";
+import { firstRunKey } from "./laws.ts";
 import { runRefScan } from "./runrefs.ts";
 
 function failWith(errors: readonly GraphError[]): Refused {
@@ -28,7 +29,7 @@ export function validate(raw: unknown, env: ValidateEnv): ValidateResult {
   const judged = judge(raw, env);
   if (!judged.ok) return judged;
   const { document, baked, warnings } = judged;
-  const routed = routeNodes(baked, env, { filled: false });
+  const routed = routeNodes(baked, env, (_step, _field, text) => firstRunKey(text) !== null);
   if (!routed.ok) return routed;
   return { ok: true, graph: toGraph(document), document, baked, resolvedRoutes: routed.routes, warnings };
 }
@@ -44,9 +45,13 @@ type Judged = {
   readonly programs: readonly GateProgram[];
 };
 
-/** Every rule but the ones about routes, then the defaults bake. The names in `baked` are still the author's; a re-judge after a
- * patch passes `authored: false`, since a model on a baked node may come from `defaults`. */
-export function judge(raw: unknown, env: ValidateEnv, { authored } = { authored: true }): Judged | Refused {
+/** Every rule but the ones about routes, then the defaults bake, unless the caller has it done. The names in `baked` are still the
+ * author's; a graph that is `authored: false` has its defaults and values in it, so a model on a node of it may come from
+ * `defaults`, and what a `{run.` in a text of it says is data. */
+export function judge(
+  raw: unknown, env: ValidateEnv,
+  { authored = true, baked: done, waits = () => false }: { readonly authored?: boolean; readonly baked?: Dict; readonly waits?: NodeCtx["waits"] } = {},
+): Judged | Refused {
   const parsed = parse(raw);
   const warnings: (string | GraphWarning)[] = [];
   if (parsed.envelope !== undefined) {
@@ -61,21 +66,20 @@ export function judge(raw: unknown, env: ValidateEnv, { authored } = { authored:
   ];
 
   const programs: GateProgram[] = [];
-  errors.push(...graphNodeErrors(parsed.nodes, env, graph["defaults"], (program) => { programs.push(program); }));
-  if (authored) errors.push(...routeIntentRows(graph, env));
-  errors.push(...runRefScan(graph, parsed.nodes));
+  errors.push(...graphNodeErrors(parsed.nodes, env, graph["defaults"], { judged: (program) => { programs.push(program); }, waits }));
+  if (authored) errors.push(...routeIntentRows(graph, env), ...runRefScan(graph, parsed.nodes));
   errors.push(...ledgerStructuralErrors(graph));
   if (errors.length > 0) return failWith(errors);
 
-  const baked = bakeDefaults(graph);
-  warnings.push(...p95Warnings(baked), ...wallInvariantWarnings(baked), ...lintWarnings(baked, env));
+  const baked = done ?? bakeDefaults(graph);
+  warnings.push(...p95Warnings(baked), ...wallInvariantWarnings(baked), ...lintWarnings(baked, env, waits));
   return { ok: true, document: graph, baked, warnings, programs };
 }
 
 /** Settle the route of every agent and write it into the nodes of `baked`, which a launch stores: run it once, after the last
- * change to a node. */
-export function routeNodes(baked: Dict, env: ValidateEnv, { filled } = { filled: true }): { readonly ok: true; readonly routes: ResolvedRoutes } | Refused {
-  const profileRows = profileErrors(baked, env, filled);
+ * change to a node. Nothing is known of a profile that `waits` for a value. */
+export function routeNodes(baked: Dict, env: ValidateEnv, waits: NodeCtx["waits"]): { readonly ok: true; readonly routes: ResolvedRoutes } | Refused {
+  const profileRows = profileErrors(baked, env, waits);
   if (profileRows.length > 0) return failWith(profileRows);
   const policyRows = modelPolicyRows(baked, env);
   if (policyRows.length > 0) return failWith(policyRows);

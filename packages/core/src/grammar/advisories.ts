@@ -1,7 +1,7 @@
 import type { JsonValue } from "./types.ts";
 import { isJsonObject, pyRepr, pyStr } from "../json.ts";
 import { probeOnHost } from "./argv.ts";
-import { gateWhenRefIssue } from "./edges.ts";
+import { gateWhenRefIssue, type NodeCtx } from "./edges.ts";
 import type { ValidateEnv } from "./env.ts";
 import type { GraphError } from "./errors.ts";
 import { ancestryIndexOf, laneWallsOf } from "./graph-walk.ts";
@@ -57,7 +57,7 @@ export function wallInvariantWarnings(graph: Dict): GraphError[] {
 }
 
 /** The probe lint answers from `env`'s residency data, so an unprobed path reads absent. */
-export function lintWarnings(baked: Dict, env: ValidateEnv): GraphError[] {
+export function lintWarnings(baked: Dict, env: ValidateEnv, waits: NodeCtx["waits"]): GraphError[] {
   const out: GraphError[] = [];
   const nodes = arr(baked["nodes"]).filter(isJsonObject);
   const byId = new Map<string, Dict>();
@@ -112,6 +112,7 @@ export function lintWarnings(baked: Dict, env: ValidateEnv): GraphError[] {
       argv.length > 0 &&
       argv.length === arr(wait?.["until_argv"]).length &&
       argv.every((a) => a !== "") &&
+      !waits(String(nid), "wait.until_argv[0]", argv[0] ?? "") &&
       !probeOnHost(argv[0] ?? "", env)
     ) {
       out.push({

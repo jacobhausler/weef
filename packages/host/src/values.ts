@@ -1,50 +1,8 @@
-import * as Result from "effect/Result";
+import { referKeys } from "@weefco/weef-core";
 import { isObject, type Json } from "./json.ts";
-import { Refused } from "./refused.ts";
 
-const REF = /\{run\.([^{}]*)\}/gu;
-
-/** `core` says that core fills that place itself. In any other place `{run.KEY}` is data, and stays. */
-function withTexts(step: Json, change: (text: string, core: boolean) => string): Json {
-  const some = (holder: Json, keys: readonly string[], core: boolean): Json =>
-    ({ ...holder, ...Object.fromEntries(keys.flatMap((key) => {
-      const text = holder[key];
-      return typeof text === "string" ? [[key, change(text, core)]] : [];
-    })) });
-  const each = (list: unknown): unknown => Array.isArray(list) ? list.map((text: unknown) => typeof text === "string" ? change(text, false) : text) : list;
-  const { type, options, wait, fanout, bead_close: close } = step;
-  return {
-    ...some(some(step, ["goal", "context", "question", "profile", "repo"], true), type === "echo" ? ["output"] : [], false),
-    ...(options === undefined ? {} : { options: each(options) }),
-    ...(isObject(wait) && "until_argv" in wait ? { wait: { ...wait, until_argv: each(wait["until_argv"]) } } : {}),
-    ...(isObject(close) ? { bead_close: some(close, ["store", "id", "actor"], true) } : {}),
-    ...(isObject(fanout) ? { fanout: {
-      ...some(fanout, ["goal"], true),
-      ...(Array.isArray(fanout["items"]) ? { items: fanout["items"].map((item: unknown) => isObject(item) ? some(item, ["goal"], true) : item) } : {}),
-    } } : {}),
-  };
-}
-
-const stepsOf = ({ nodes }: Json): readonly unknown[] => Array.isArray(nodes) ? nodes : [];
-
-export function keysOf(graph: Json): readonly string[] {
-  const keys = new Set<string>();
-  const look = (text: string): string => {
-    for (const [, key = ""] of text.matchAll(REF)) keys.add(key);
-    return text;
-  };
-  const { defaults } = graph;
-  if (isObject(defaults)) {
-    const context = defaults["context"];
-    if (typeof context === "string") look(context);
-  }
-  for (const step of stepsOf(graph)) if (isObject(step)) withTexts(step, look);
-  return [...keys].sort();
-}
-
-export const filled = (step: Json, values: Json): Json => withTexts(step, (text) => put(text, values));
-
-const put = (text: string, values: Json): string => text.replace(REF, (whole, key: string) => Object.hasOwn(values, key) ? String(values[key]) : whole);
+/** The keys of each `{run.KEY}` in a text that a launch may fill. */
+export const keysOf = (graph: Json): readonly string[] => [...referKeys(graph as Parameters<typeof referKeys>[0])].sort();
 
 function ownValues({ params, run_context: contract }: Json): Json {
   if (isObject(params)) {
@@ -56,13 +14,6 @@ function ownValues({ params, run_context: contract }: Json): Json {
   const defaults = isObject(contract) ? contract["defaults"] : undefined;
   return isObject(defaults) ? defaults : {};
 }
-
-/** What the `profile` of a step becomes that reads one of the `guesses` of a check: no host can say whether it has that one. */
-export const guessedProfiles = (graph: Json, guesses: Json): readonly { readonly step: string; readonly profile: string }[] => stepsOf(graph).flatMap((step) =>
-  !isObject(step) ? [] : [step, ...Object.values(isObject(step["by"]) ? step["by"] : {}).flatMap((cases) => isObject(cases) ? Object.values(cases) : [])].flatMap((one) => {
-    const text = isObject(one) ? one["profile"] : undefined;
-    return typeof text === "string" && put(text, guesses) !== text ? [{ step: String(step["id"]), profile: put(text, valuesIn(graph, guesses)) }] : [];
-  }));
 
 export const valuesIn = (graph: Json, context: unknown): Json => ({ ...ownValues(graph), ...(isObject(context) ? context : {}) });
 
@@ -90,20 +41,3 @@ export function paramsOf(graph: Json, declared: unknown): Readonly<Record<string
 }
 
 export type Context = Json | string;
-
-/** What core is handed of a library graph, where every key has a value; core fills agent texts, and what it would leave filled
- * here: an option, a check, an echo's text. */
-export function bound(graph: Json, context: Context | undefined): Result.Result<{ readonly graph: Json; readonly context: Context | undefined }, Refused> {
-  const { run_context: contract, ...rest } = graph;
-  // Core refuses a text where the graph has a contract, and says what typed `params` lack.
-  if (contract !== undefined && typeof context === "string") return Result.succeed({ graph, context });
-  const given = valuesIn(graph, context);
-  const missing = "params" in graph ? [] : keysOf(graph).filter((key) => !Object.hasOwn(given, key));
-  if (missing.length > 0) {
-    return Result.fail(new Refused(`library run_context must bind non-empty string values for: ${missing.join(", ")}; refused before any write or spawn`, 2, "missing_run_context_keys",
-      { errors: missing.map((key) => ({ node: null, field: key, msg: `{run.${key}} has no value` })) }));
-  }
-  const nodes = stepsOf(graph).map((step) => isObject(step) ? withTexts(step, (text, core) => core ? text : put(text, given)) : step);
-  // The contract is met. Core would look for its keys in texts that have their values by now.
-  return Result.succeed({ graph: { ...rest, nodes }, context: typeof context === "string" ? context : Object.keys(given).length === 0 ? undefined : "params" in graph ? context : given });
-}

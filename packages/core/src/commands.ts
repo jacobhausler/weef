@@ -8,6 +8,7 @@ import type { GraphWarning } from "./grammar/errors.ts";
 import { toGraph } from "./grammar/parse.ts";
 import type { NodeId } from "./grammar/types.ts";
 import { nodeId } from "./grammar/wire.ts";
+import { sortedPythonJson } from "./json.ts";
 import { materialize, type LaunchRefusal } from "./launch.ts";
 import { answer, next, refuseOthers, saidBy, startOf, timeOf, type EndedStep, type Host, type Opening, type Receipt, type Run, type Seen } from "./run.ts";
 
@@ -104,7 +105,13 @@ export function amendment(run: Run, graph: unknown, { env, args = {} }: Pick<Ope
   const door = materialize(graph, args, env);
   if (!door.ok) return { refused: door };
   const { model, restartLimit } = run.launch;
-  const { graph: judged, programs, widths } = runLaunch(door, { model, caps: env.caps, restartLimit: restartLimit ?? Number.POSITIVE_INFINITY });
+  // A step that only has its keys in another order is the run's own, to a driver that compares the two as text as well.
+  const own = wireNodesOf(run.launch.graph);
+  const nodes = [...wireNodesOf(door.graph)].map(([id, node]) => {
+    const was = own.get(id);
+    return was !== undefined && sortedPythonJson(was) === sortedPythonJson(node) ? was : node;
+  });
+  const { graph: judged, programs, widths } = runLaunch({ ...door, graph: { ...door.graph, nodes } }, { model, caps: env.caps, restartLimit: restartLimit ?? Number.POSITIVE_INFINITY });
   const { again, ended, discarded, added, changed, removed, changedFields, keepRunning, invalidated, affected, pending } = amended(run.wave, run.launch.graph, judged, () => ({ spend: 0, attempts: 0 }));
   const started = startedIn(run, ended);
   return {

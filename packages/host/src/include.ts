@@ -1,8 +1,8 @@
 // Puts saved graphs into one that names them, so that core judges and runs one plain graph.
 import * as Result from "effect/Result";
+import { withValues } from "@weefco/weef-core";
 import { isObject, type Json } from "./json.ts";
 import { Refused } from "./refused.ts";
-import { filled } from "./values.ts";
 
 /** A name that the graph uses for a step it has not, while a graph that it includes has one: `says` where that is and what it is called here. */
 export type Inner = { readonly name: string; readonly says: string };
@@ -12,6 +12,8 @@ export type Included = {
   readonly names: readonly string[];
   readonly notes: readonly string[];
   readonly inner: readonly Inner[];
+  /** The ids of the steps that came from a saved graph: core fills every text of these. */
+  readonly saved: readonly string[];
 };
 
 const KEYS = ["as", "use", "seeds", "exports", "after"];
@@ -32,7 +34,7 @@ export const withIncludes = (
   saved: (name: string) => Json | undefined,
   within: readonly string[] = [],
 ): Result.Result<Included, Refused> => {
-  if (!("include" in graph)) return Result.succeed({ graph, names: [], notes: [], inner: [] });
+  if (!("include" in graph)) return Result.succeed({ graph, names: [], notes: [], inner: [], saved: [] });
   const { include, ...plain } = graph;
   return Result.gen(function* () {
     if (!Array.isArray(include) || include.length === 0) return yield* Result.fail(no(undefined, "include must be a non-empty list of {as, use, seeds?, exports?, after?}"));
@@ -75,7 +77,7 @@ export const withIncludes = (
       }
       for (const step of innerNodes) {
         if (!isObject(step)) return yield* Result.fail(no(alias, `'${use}' has a step that is no object`));
-        const mine = renamed(filled(step, seeds), (ref) => `${alias}__${ref}`);
+        const mine = renamed(withValues(step as Parameters<typeof withValues>[0], seeds as Readonly<Record<string, string>>), (ref) => `${alias}__${ref}`);
         if (typeof mine["id"] === "string" && mine["id"].length > MOST_ID_CHARS) {
           return yield* Result.fail(no(alias, `step '${String(step["id"])}' of '${use}' becomes '${mine["id"]}' under the alias: ${String(mine["id"].length)} characters, and a step id is at most ${String(MOST_ID_CHARS)} — use a shorter alias`));
         }
@@ -131,6 +133,7 @@ export const withIncludes = (
       names,
       notes,
       inner: [...missed.values()],
+      saved: included.flatMap(({ step }) => typeof step["id"] === "string" ? [step["id"]] : []),
     };
   });
 };

@@ -130,6 +130,7 @@ The kit cannot see these, so test them yourself: a second driver is kept out, a 
 | To | Use |
 |---|---|
 | read and check a graph | `parseGraph`, `validate`, `hostEnv` |
+| know which `{run.KEY}` a graph has, or write values into a step before `open` | `referKeys`, `withValues` |
 | start a run | `open`, or `openLaunch` for a launch you have stored |
 | run it | `drive`, or `want` and `next` |
 | change it | `tell` with a `Command`, `amendment`, `answer` |

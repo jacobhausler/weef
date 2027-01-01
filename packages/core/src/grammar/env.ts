@@ -64,8 +64,6 @@ export type ValidateEnv = {
   readonly serves?: {
     readonly bead_close?: true; readonly display_title?: true; readonly exec?: true; readonly mode?: true;
     readonly profile?: readonly string[]; readonly read_only?: true; readonly repo?: true;
-    /** The profiles that a check made up for these steps, whose run values nobody gave: nothing is known of them. */
-    readonly guessedProfiles?: readonly { readonly step: string; readonly profile: string }[];
   };
 };
 
