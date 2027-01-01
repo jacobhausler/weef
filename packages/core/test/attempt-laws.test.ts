@@ -76,6 +76,7 @@ const CLASSES: readonly (readonly [string, ChildDeath, string])[] = [
   ["a 504", providerError("gateway timeout", 504), "transport"],
   ["a 500", providerError("internal error", 500), "transport"],
   ["a 408", providerError("request timeout", 408), "transport"],
+  ["a 529, which Anthropic sends when it is overloaded,", providerError("Overloaded", 529), "transport"],
   ["a connection that reset", providerError("fetch failed", "connection"), "transport"],
   ["a 429 that names a pause", providerError("Rate limit reached for gpt on tokens per min. Try again in 12s.", 429), "transport"],
   ["a 429 that names a spent quota", providerError("Rate limit error: insufficient_quota", 429), "quota_exhausted"],
@@ -92,6 +93,45 @@ for (const [name, death, expected] of CLASSES) {
     assert.equal(record["errorClass"], expected, JSON.stringify(record));
   });
 }
+
+/** Every ask of a step whose provider fails each round with `cause`, after the round did what `did` says of it, and the record. */
+function playedOut(cause: number, retry: JsonObject, did: readonly (readonly Turn[])[]): { readonly asks: readonly (readonly [number, string])[]; readonly record: JsonObject } {
+  let run = opened([{ id: "a", type: "agent", goal: "answer", timeout: 600, retry }]);
+  const asks: (readonly [number, string])[] = [];
+  let nowMs = 0;
+  for (let pass = 0; pass < 40; pass += 1) {
+    if (want(run).result !== undefined) return { asks, record: row(run, "a") };
+    const [prompt] = want(run).prompts;
+    if (prompt === undefined) {
+      nowMs = want(run).wakeAtMs ?? assert.fail(`neither asked nor waiting: ${JSON.stringify(want(run))}`);
+      run = next(run, { rounds: {} }, host(nowMs));
+      continue;
+    }
+    const turns = [user(prompt.text), ...did[asks.length] ?? []];
+    asks.push([nowMs, prompt.text]);
+    run = next(run, { rounds: { [prompt.id]: { state: "ended", endedAtMs: nowMs, turns, death: providerError("Overloaded", cause) } } }, host(nowMs));
+  }
+  return assert.fail("the step never ended");
+}
+
+test("a step goes the same way after a 529 as after a 503, whatever it has done and whatever its retry says", () => {
+  const nothing: readonly Turn[] = [];
+  const worked = [call(), { role: "tool", parts: [{ kind: "text", text: "ok" }], answered: true, inputTokens: 0 }] as const;
+  const spoke = [says("let me think")];
+  const counts = [0, 1, 2];
+  for (const transient of counts) for (const bounded of counts) {
+    const retry = { transient, bounded };
+    let histories: readonly (readonly (readonly Turn[])[])[] = [[]];
+    for (let round = 0; round <= transient + bounded; round += 1) histories = histories.flatMap((before) => [nothing, worked, spoke].map((one) => [...before, one]));
+    for (const did of histories) {
+      const where = JSON.stringify({ retry, did: did.map((one) => one === nothing ? "nothing" : one === spoke ? "words" : "a tool call") });
+      const [overloaded, down] = [playedOut(529, retry, did), playedOut(503, retry, did)];
+      assert.deepEqual(overloaded.record, down.record, where);
+      assert.deepEqual(overloaded.asks, down.asks.map(([atMs, text]) => [atMs, text.replace("model error, code 503.", "model error, code 529.")]), where);
+      if (did.every((one) => one === worked)) assert.equal(overloaded.asks.length, 1 + bounded, `after a tool call it is asked again as often as retry.bounded says: ${where}`);
+    }
+  }
+});
 
 test("a step that asks for generous retry is not asked again when its harness has no login", () => {
   let run = opened([{ id: "a", type: "agent", goal: "answer", retry: { transient: 5, bounded: 5 } }]);
