@@ -145,7 +145,7 @@ const TRANSPORT_EXACT = ["connection error.", "request timed out.",
   "openai.apiconnectionerror. connection error.", "openai.apitimouterror. request timed out.",
   "httpx.connecterror", "remoteprotocolerror", "connecttimeout", "readtimeout"];
 const TRANSPORT_TOKENS = [...TRANSPORT_EXACT, "rate limit", "too many requests"];
-const TRANSPORT_STATUS = [408, 409, 425, 429, 500, 502, 503, 504];
+const TRANSPORT_STATUS = [408, 409, 425, 429, 500, 502, 503, 504, 529];
 const PROVIDER400_TOKENS = ["badrequesterror", "not supported"];
 // A marker, never a class: a false positive only picks WHICH capped sleep the transient ladder draws.
 const RATE_LIMIT_TOKENS = ["rate limit", "too many requests"];
