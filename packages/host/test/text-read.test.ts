@@ -317,6 +317,19 @@ test("a read that throws leaves the text not known, and status and the notice st
   assert.equal(notice.includes("Text nobody read"), false);
 });
 
+test("the notice names the item of a fan-out that did not read a text the others read", async () => {
+  const at = oracled({ "f#0": { waitsFor: "x" }, "f#1": { holds: true } });
+  const run = await at.start([agent("f", { goal: "do {item}", fanout: { items: ["x", "y"] } })], { ORACLE_SESSION: "me" });
+  await until(async () => (await at.show(run)).steps.f?.state as string, (state) => state === "running");
+  assert.equal((await at.steer(run, "f", "do not delete the backups")).delivered, true);
+  at.go("x");
+  await until(() => at.lines().filter((row) => row.role === "assistant").length, (n) => n === 1);
+  await at.ok("kill", run, "f");
+  await at.over(run);
+  const notice = await until(() => at.lines().map((row) => String(row["text"] ?? "")).join("\n"), (text) => text.includes("Text not read"));
+  assert.match(notice, /Text not read by item 1 in f: "do not delete the backups"/u);
+});
+
 function rngOf(seed: number): () => number {
   let state = seed >>> 0;
   return () => {

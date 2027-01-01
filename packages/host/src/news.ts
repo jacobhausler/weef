@@ -106,8 +106,13 @@ const quoted = (text: string, most: number): string => JSON.stringify(cut(text, 
 export function wordsOf(run: Run, id: string, dir: string, notices: readonly Notice[], callOf: CallOf, fatesOf: (step: StepView) => readonly TextLine[] = () => [], wasSent: (notice: string) => boolean = () => false): string {
   const seen = view(run);
   const steps = new Map(seen.steps.map((step) => [step.id, step]));
-  const unread = (step: StepView, where = ""): readonly string[] => fatesOf(step).flatMap((line) => line.fate === "read" ? []
-    : [`${line.fate === "unread" ? "Text nobody read" : "Text not known to be read"}${where}: ${quoted(line.text, 200)}`]);
+  const unread = (step: StepView, where = ""): readonly string[] => fatesOf(step).flatMap((line) => {
+    const missed = line.items ?? [];
+    if (line.fate === "read" && missed.length === 0) return [];
+    const who = missed.length === 0 ? "" : ` by ${missed.length === 1 ? "item" : "items"} ${missed.join(", ")}`;
+    const phrase = line.fate === "read" ? "Text not read" : line.fate === "unread" ? "Text nobody read" : "Text not known to be read";
+    return [`${phrase}${who}${where}: ${quoted(line.text, 200)}`];
+  });
   const toldFailure = (step: StepView): boolean => {
     const at = "endedAtMs" in step ? step.endedAtMs : undefined;
     return notices.some((notice) => notice.kind === "failure" && notice.step === step.id) || wasSent(`failure/${step.id}${at === undefined ? "" : `@${String(at)}`}`);
