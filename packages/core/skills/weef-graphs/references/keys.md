@@ -64,7 +64,7 @@ A `join` takes `after_partial` and `order_only` too; see `## Joins and echoes`.
 | `model`, `provider` | who answers. Leave them out for the default. `provider` needs a `model`. A model is named `<provider>/<model>`; a short name (a tier or an alias) comes from the file that `WEEF_MODEL_TABLE` names, and an unknown name is refused with the tiers and aliases that file holds |
 | `require_route` | checked and handed on. Core does not act on it |
 | `reasoning` | `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max` or `ultra` |
-| `retry` | `{"transient": 2, "bounded": 1}` are the defaults, 8 the most. `transient`: the model never answered. `bounded`: it died after it had done work. A login that is at its limit, or a Hermes gateway that restarts, is waited for after these, within `timeout` and without a number of tries, unless `transient` is 0; `status` has `retryAtMs` and `retryWhy` meanwhile. The step holds no seat then, but keeps its place in the run's `concurrency` |
+| `retry` | `{"transient": 2, "bounded": 1}` are the defaults, 8 the most. `transient`: the model never answered. `bounded`: it died after it had done work. A login that is at its limit, or a Hermes gateway that restarts or has crashed, is waited for after these, within `timeout` and without a number of tries, unless `transient` is 0; `status` has `retryAtMs` and `retryWhy` meanwhile. The step holds no seat then, but keeps its place in the run's `concurrency` |
 | `on_fail` | `skip`, `abort`, or the id of an agent to go on with. `abort` starts nothing more once nothing else is running |
 | `harvest_policy` | `validate`: a whole answer counts as done though the agent died after it. `strict` (default): it is `partial` |
 | `fanout` | one agent per item. See below |
