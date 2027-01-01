@@ -1,6 +1,6 @@
 // An amendment changes what its author changed and nothing else, also where the steps share a context with a `{run.KEY}` in it: for
-// each graph, its values and a patch of some steps, `changed` has those steps alone, and a finished step that nobody changed does
-// not run again. Neither a patch nor a save puts the shared context in front of a step that has it.
+// each graph, its values and a patch of some steps, `changed` has those steps alone, and a finished step runs again only when it is
+// one of them or stands behind one. Neither a patch nor a save puts the shared context in front of a step that has it.
 import assert from "node:assert/strict";
 import test from "node:test";
 import { gauntletCase, rng, type Rng } from "../../core/test/support/gen.ts";
@@ -45,10 +45,11 @@ test("a patch of one step starts that step alone again, and no step is told the 
 
 test("a graph saved from a run has the value of that run in its shared context, as in its steps", async () => {
   const at = box();
-  const file = at.graph([agent("plan"), agent("publish", { after: ["plan"], goal: "Publish on {run.TOPIC}." })], { defaults: { context: SHARED } });
+  const file = at.graph([agent("plan"), agent("publish", { after: ["plan"], goal: "Publish on {run.TOPIC}." })], { defaults: { context: SHARED, reasoning: "low" } });
   const { run } = await at.ok("run", file, "--values", '{"TOPIC":"rain"}');
   await at.ok("wait", run);
   await at.ok("save", "kept", "--run", run);
+  assert.deepEqual((await at.ok("library", "kept")).graph.defaults, { context: "All on rain.", reasoning: "low" });
   for (const more of [[], ["--values", '{"TOPIC":"snow"}']]) {
     const again = String((await at.ok("run", "--from", "kept", ...more)).run);
     await at.ok("wait", again);
