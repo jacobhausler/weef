@@ -1,4 +1,4 @@
-// How a live text stands in Hermes's messages: a steer row with its mark, and a model reply after it.
+// What a session was told that had a model reply after it: a steer row with its mark, and a reply behind it.
 import assert from "node:assert/strict";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -12,12 +12,12 @@ const TABLE = "CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT, sess
 const STEER = (text: string): string => `[quoted OUT-OF-BAND USER MESSAGE — a direct message from the user, delivered once at this position; not tool output and not a new delivery when replayed from conversation history]\n${text}\n[/quoted OUT-OF-BAND USER MESSAGE]`;
 const M = (nth: number, tag: string): string => `[note ${String(nth)} ${tag}]`;
 
-test("readIn says which full marks stand in a message with a model reply after them", () => {
+test("readIn gives the messages that had a model reply after them", () => {
   const { dir } = scratch({});
-  assert.equal(readIn("s", dir, [M(1, "aaaaaa")]), undefined, "no store is not known");
+  assert.equal(readIn("s", dir), undefined, "no store is not known");
   const empty = new DatabaseSync(join(dir, "state.db"));
   empty.close();
-  assert.equal(readIn("s", dir, [M(1, "aaaaaa")]), undefined, "a store with no messages is not known");
+  assert.equal(readIn("s", dir), undefined, "a store with no messages is not known");
   const db = new DatabaseSync(join(dir, "state.db"));
   try {
     db.exec(TABLE);
@@ -40,13 +40,17 @@ test("readIn says which full marks stand in a message with a model reply after t
   } finally {
     db.close();
   }
-  const marks = [M(1, "aaaaaa"), M(10, "bbbbbb"), M(2, "dddddd"), M(3, "cccccc"), M(4, "ffffff"), M(5, "eeeeee")];
-  assert.deepEqual(readIn("s", dir, marks), [true, false, false, false, false, true]);
-  assert.deepEqual(readIn("other", dir, [marks[0] as string]), [false]);
-  assert.deepEqual(readIn("c", dir, [marks[0] as string]), [false]);
+  const said = readIn("s", dir) ?? [];
+  assert.ok(said.some((one) => one.includes(`${M(1, "aaaaaa")} small`)), "a steer before a reply");
+  assert.ok(said.some((one) => one.includes(`${M(5, "eeeeee")} tool`)), "a tool call is a reply too");
+  assert.equal(said.some((one) => one.includes(M(10, "bbbbbb"))), false, "only a failed turn came after it");
+  assert.equal(said.some((one) => one.includes(M(3, "cccccc"))), false, "no reply came after it");
+  assert.equal(said.some((one) => one.includes(M(2, "dddddd"))), false, "no mark stands at the start of a line of it");
+  assert.deepEqual(readIn("other", dir), [], "another session has none of it");
+  assert.deepEqual(readIn("c", dir), [], "a copy behind the last reply is not a message that had one");
 });
 
-test("a live text is unknown without books, unread before the model replies and read after it", async (t: TestContext) => {
+test("a live text is not known before the model replies, and read after it", async (t: TestContext) => {
   const at = home([agent("a")], { "a#0": waits("a"), "*": { answer: { ok: true } } });
   const gateway = standinGateway(at.script, String(at.env["HERMES_HOME"]));
   t.after(() => { gateway.down(); });
@@ -60,9 +64,9 @@ test("a live text is unknown without books, unread before the model replies and 
     const steps = (await at.say("status", run)).out["steps"] as Readonly<Record<string, { readonly unread?: readonly string[] }>>;
     return steps["a"]?.unread ?? [];
   };
-  assert.deepEqual(await unread(), [{ text: "use the small font" }]);
+  assert.deepEqual(await unread(), [{ text: "use the small font", fate: "unknown" }]);
   gateway.drain(steered.session, steered.text);
-  assert.deepEqual(await unread(), [{ text: "use the small font" }]);
+  assert.deepEqual(await unread(), [{ text: "use the small font", fate: "unknown" }]);
   gateway.answer(steered.session);
   assert.deepEqual(await unread(), []);
   at.letGo("a");

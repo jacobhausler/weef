@@ -68,6 +68,8 @@ export type Store = {
   readonly textsFor: (step: string, prompt: { readonly id: string; readonly key: string }, all: boolean) => readonly { readonly nth: number; readonly body: string }[];
   /** Whether the conversation of a key has had a text. */
   readonly isHad: (text: number, key: string) => boolean;
+  /** The keys whose conversation the store says has had this text. */
+  readonly hadKeys: (text: number) => readonly string[];
   readonly markHad: (text: number, key: string) => void;
   /** Every text of a step, oldest first. */
   readonly textsOf: (step: string) => readonly { readonly nth: number; readonly body: string }[];
@@ -215,6 +217,7 @@ function storeOver(dir: string, db: DatabaseSync): Store {
   const texts = db.prepare("SELECT text.nth, body, prompt FROM text LEFT JOIN had ON had.nth = text.nth AND had.key = ? WHERE step = ? ORDER BY text.nth");
   const every = db.prepare("SELECT nth, body FROM text WHERE step = ? ORDER BY nth");
   const had = db.prepare("SELECT 1 FROM had WHERE nth = ? AND key = ?");
+  const hadOf = db.prepare("SELECT key FROM had WHERE nth = ?");
   const have = db.prepare("INSERT INTO had VALUES (?, ?, ?) ON CONFLICT DO NOTHING");
   const version = db.prepare("PRAGMA data_version");
   const waiting = (): readonly Command[] => left.all().map((row) => JSON.parse(String(row["body"])) as Command);
@@ -269,6 +272,7 @@ function storeOver(dir: string, db: DatabaseSync): Store {
       return its.map(({ nth, body }) => ({ nth: Number(nth), body: String(body) }));
     },
     isHad: (text, key) => had.get(text, key) !== undefined,
+    hadKeys: (text) => hadOf.all(text).map((row) => String(row["key"])),
     markHad: (text, key) => { have.run(text, key, "live"); },
     textsOf: (step) => every.all(step).map((row) => ({ nth: Number(row["nth"]), body: String(row["body"]) })),
     allow: (commands) => { atOnce(() => { for (const one of commands) allow.run(one.id, JSON.stringify(one)); }); },

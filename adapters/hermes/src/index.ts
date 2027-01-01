@@ -91,5 +91,5 @@ export default {
   },
   unkept: unkeptIn,
   used: ({ id, home, profile }) => usedBy(id, homeOf(homeOr(home), profile)),
-  talk: { prompt, steer, read: (to, marks) => readIn(to.id, homeOf(homeOr(to.home), to.profile), marks), callOf },
+  talk: { prompt, steer, read: (to) => readIn(to.id, homeOf(homeOr(to.home), to.profile)), callOf },
 } satisfies Adapter;

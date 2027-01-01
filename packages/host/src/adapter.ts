@@ -25,7 +25,8 @@ export type Adapter = {
   /** The program that works on one prompt. It finds the prompt on its stdin, and is started in the work dir of its agent. */
   readonly start: (ask: Ask) => Program;
   /** What such a program has printed. It is asked again and again while the program runs, each time with all there is by then, and
-   *  once it is over: the last line may be half a line, and a line it does not know is no error. */
+   *  once it is over: the last line may be half a line, and a line it does not know is no error. Before the host starts a round of
+   *  an agent again (`start`), it hears every earlier round of that agent once more, in their order and the last one last. */
   readonly hear: (printed: Printed) => Heard;
   /** Whether `hear` makes nothing of this line of stdout, for a program that prints much which nobody reads. The host then does not
    *  hold it, and `hear` never sees it. The line may be half a line. */
@@ -79,8 +80,9 @@ export type Talk = {
   readonly prompt: (to: Session, message: () => { readonly text: string; readonly id: string } | undefined, queue: boolean) => Promise<"taken" | "busy">;
   /** Hands a text to the turn that a session is in, which reads it before it goes on. */
   readonly steer: (to: Session, text: string) => Promise<void>;
-  /** Which of `marks` stand in a message to this session with a model reply after it; nothing when the harness cannot say. */
-  readonly read?: (to: Session, marks: readonly string[]) => readonly boolean[] | undefined;
+  /** What was said to this session and had a model reply after it, one text per message and the last copy of one; nothing when the
+   *  harness cannot say. The host looks for the marks of its texts in them (notes.ts). */
+  readonly read?: (to: Session) => readonly string[] | undefined;
   /** How a session of this harness asks weef for something, as the text of a prompt says it. */
   readonly callOf: CallOf;
 };

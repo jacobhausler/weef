@@ -9,8 +9,6 @@ const record = (line: object, file = "messages.jsonl"): void => {
   mkdirSync(home(), { recursive: true });
   appendFileSync(join(home(), file), `${JSON.stringify(line)}\n`);
 };
-const carries = (text: string, mark: string): boolean =>
-  text.split("\n").some((line) => line.startsWith(`${mark} `) || line === mark || line.startsWith(`- ${mark} `));
 
 export default {
   name: "oracle",
@@ -44,13 +42,13 @@ export default {
       if (existsSync(join(home(), "deaf"))) throw new Unreached("it does not listen");
       record({ session: to.id, role: "user", text, at: Date.now() });
     },
-    read: (to, marks) => {
-      record({ session: to.id, marks }, "reads.jsonl");
+    read: (to) => {
+      record({ session: to.id }, "reads.jsonl");
       const file = join(home(), "messages.jsonl");
       if (!existsSync(file)) return undefined;
       const rows = readFileSync(file, "utf8").trim().split("\n").filter((line) => line !== "").map((line) => JSON.parse(line) as { session: string; role: string; text: string })
         .filter((row) => row.session === to.id);
-      return marks.map((mark) => rows.some((row, at) => row.role === "user" && carries(row.text, mark) && rows.slice(at + 1).some((later) => later.role === "assistant")));
+      return rows.flatMap((row, at) => row.role === "user" && rows.slice(at + 1).some((later) => later.role === "assistant") ? [row.text] : []);
     },
   },
 } satisfies Adapter;

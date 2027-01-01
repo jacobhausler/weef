@@ -60,10 +60,9 @@ export function billsOf(home: string, sessions: readonly string[]): ReadonlyMap<
   }
 }
 
-/** Which of `marks` stand at the start of a line of a message to this session with a model reply after it, or nothing when the books cannot be read.
- *  A compaction writes messages again behind others that were there before them, so only the last copy of one says what came after it. */
-export function readIn(session: string, home: string, marks: readonly string[]): readonly boolean[] | undefined {
-  if (marks.length === 0) return [];
+/** The messages that were said to this session and have a model reply after them, one per message, or nothing when the books
+ *  cannot be read. A compaction writes messages again behind others that were there before them, so only the last copy of one says what came after it. */
+export function readIn(session: string, home: string): readonly string[] | undefined {
   let db: DatabaseSync | undefined;
   try {
     db = opened(join(home, "state.db"));
@@ -71,8 +70,7 @@ export function readIn(session: string, home: string, marks: readonly string[]):
     const rows = db.prepare(`SELECT MAX(id), COALESCE(content, '') AS content, COALESCE(api_content, '') AS api FROM messages WHERE session_id = ? AND role = 'user'
       GROUP BY content HAVING MAX(id) < (SELECT MAX(id) FROM messages WHERE session_id = ? AND role = 'assistant'
         AND (COALESCE(display_kind, '') = '' OR COALESCE(tool_calls, '') <> ''))`).all(session, session);
-    const lines = rows.flatMap((row) => `${String(row["content"])}\n${String(row["api"])}`.split("\n"));
-    return marks.map((mark) => lines.some((line) => line.startsWith(`${mark} `) || line === mark || line.startsWith(`- ${mark} `)));
+    return rows.map((row) => `${String(row["content"])}\n${String(row["api"])}`);
   } catch { return undefined; } finally { db?.close(); }
 }
 
