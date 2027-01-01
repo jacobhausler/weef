@@ -903,9 +903,8 @@ test("an edited consolidate step is asked to fold the answers that its fan-out h
 });
 
 test("an edited consolidate step asks nobody when its fan-out has failed, and that stays as it ended", () => {
-  const FAILED = "consolidate source failed: fan-out fan";
   for (const [caught, beside, fanIs, tallyIs, error] of [
-    [{}, [], "failed", "failed", `${FAILED} failed`], [{ on_fail: "skip" }, [], "skipped", "skipped", undefined], [{ on_fail: "skip" }, ["ctx"], "skipped", "failed", `${FAILED} skipped`],
+    [{}, [], "failed", "failed", "consolidate source failed: fan-out fan failed"], [{ on_fail: "skip" }, [], "skipped", "skipped", undefined], [{ on_fail: "skip" }, ["ctx"], "skipped", "failed", "nothing to fold: its fan-out fan was skipped"],
   ] as const) {
     const world = new World({ name: "fold", nodes: [
       { id: "fan", type: "agent", goal: "do {item}", fanout: { goal: "do {item}", items: ["p", "q"], quorum: 2 }, ...caught },

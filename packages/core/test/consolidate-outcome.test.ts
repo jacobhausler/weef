@@ -88,7 +88,7 @@ test("a consolidate step whose fan-out was skipped fails when another step befor
     ], { route: says({ go: false }), late: says({ go: runs }, { sleep_before: 5 }), ctx: says({ rules: 1 }) });
     const tally = got.rows["fold"] ?? {};
     assert.deepEqual([got.rows["fan"]?.["status"], tally["status"], tally["error"], got.verdict],
-      runs ? ["skipped", "failed", "consolidate source failed: fan-out fan skipped", "failed"] : ["skipped", "skipped", undefined, "done"]);
+      runs ? ["skipped", "failed", "nothing to fold: its fan-out fan was skipped", "failed"] : ["skipped", "skipped", undefined, "done"]);
   }
 });
 

@@ -282,7 +282,7 @@ test("a consolidate step over random commands spends what it was asked for, leav
     }
     if (world.run.ended?.verdict === "partial") seen.budgetUsedUp += 1;
     const { fan, fold } = world.records;
-    if (fan?.status === "skipped" && /fan-out fan (?:failed|skipped)$/u.test(fold?.error ?? "")) seen.fanCaught += 1;
+    if (fan?.status === "skipped" && /fan-out fan (?:failed|was skipped)$/u.test(fold?.error ?? "")) seen.fanCaught += 1;
     else assert.ok(world.run.ended?.verdict === "done" || (capped && world.run.ended?.verdict === "partial"), `${where}: the run ended ${String(world.run.ended?.verdict)}`);
     check();
   }

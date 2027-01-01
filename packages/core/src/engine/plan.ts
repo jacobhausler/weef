@@ -352,7 +352,8 @@ export function plan(
       const sourceState = states.get(source);
       // One that was skipped leaves nothing to fold either; the step is skipped too when all before it are.
       if (sourceState === "failed" || (sourceState === "skipped" && stillToCome(node, nodes, states).length === 0)) {
-        commit(node, preconditionRecord(node, [`fan-out ${source} ${sourceState}`], "consolidate source failed: "));
+        commit(node, sourceState === "failed" ? preconditionRecord(node, [`fan-out ${source} failed`], "consolidate source failed: ")
+          : preconditionRecord(node, [`its fan-out ${source} was skipped`], "nothing to fold: "));
         return true;
       }
       if (!served(sourceState)) continue;
