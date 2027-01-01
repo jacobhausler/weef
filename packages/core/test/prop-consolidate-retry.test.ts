@@ -15,14 +15,13 @@ const SEED = Number(process.env["GAUNTLET_SEED"] ?? "20261231") >>> 0;
 const CASES = Number(process.env["GAUNTLET_CASES"] ?? "200");
 const OPENING = { env: hostEnv(), model: { provider: "test", modelId: "test" } };
 
-type Sent = { readonly id: string; readonly key: string; readonly text: string; readonly tokens: number };
+type Sent = { readonly id: string; readonly key: string; readonly text: string };
 
 class Provider {
   run: Run;
   nowMs = 1_000_000;
   readonly sent: Sent[] = [];
   readonly rounds: Record<string, Round> = {};
-  readonly receipts: Receipt[] = [];
   #commands = 0;
 
   constructor(graph: JsonObject) {
@@ -54,9 +53,7 @@ class Provider {
     this.#commands += 1;
     const whole = { ...command, id: `c${String(this.#commands)}` } as Command;
     this.#settle([whole]);
-    const receipt = this.run.receipts?.[whole.id] as Receipt;
-    this.receipts.push(receipt);
-    return receipt;
+    return this.run.receipts?.[whole.id] as Receipt;
   }
 
   amend(change: (graph: { nodes: Record<string, JsonValue>[] }) => void, accept?: readonly string[]): Receipt {
@@ -76,8 +73,7 @@ class Provider {
       assert.ok(wakes < 100, "the run never settles");
       for (const prompt of want(this.run).prompts) {
         if (this.sent.some(({ id }) => id === prompt.id)) continue;
-        const tokens = 10 + (this.sent.length % 3);
-        this.sent.push({ id: prompt.id, key: prompt.key, text: prompt.text, tokens });
+        this.sent.push({ id: prompt.id, key: prompt.key, text: prompt.text });
         this.rounds[prompt.id] ??= { state: "running", turns: [] };
       }
       const before = JSON.stringify(this.run);
@@ -112,7 +108,6 @@ test("a consolidate step over random commands spends what it was asked for and e
     runCase(seed, `GAUNTLET_SEED=${String(seed)} GAUNTLET_CASES=1`);
   }
   if (CASES >= 200) for (const [kind, times] of Object.entries(seen)) assert.ok(times > 0, `no case ever had: ${kind}`);
-  return;
 
   function runCase(seed: number, where: string): void {
     const r = rng(seed);
