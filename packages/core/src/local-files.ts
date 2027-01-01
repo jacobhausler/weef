@@ -1,6 +1,6 @@
 // Every refusal to read answers what a missing file answers.
 import {
-  closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, statSync, writeFileSync,
+  closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, writeFileSync,
 } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
 import { HARVEST_SCAN_MAX_BYTES } from "./engine/answer.ts";
@@ -61,9 +61,19 @@ export function localFiles(runDir: string): RunDir {
         closeSync(fd);
       }
     }),
-    // An entry that is gone by the time it is looked at is not a file the child left behind.
-    count: (workDir) => (orNothing(() => readdirSync(workDir, { recursive: true, encoding: "utf8" })) ?? [])
-      .filter((name) => orNothing(() => statSync(join(workDir, name)))?.isFile() === true).length,
+    // An entry that is gone by the time it is looked at is not a file the child left behind, and a link is no file: what it
+    // points at is not in the work dir.
+    count: (workDir) => {
+      let files = 0;
+      const walk = (dir: string): void => {
+        for (const entry of orNothing(() => readdirSync(dir, { withFileTypes: true })) ?? []) {
+          if (entry.isFile()) files += 1;
+          else if (entry.isDirectory()) walk(join(dir, entry.name));
+        }
+      };
+      walk(workDir);
+      return files;
+    },
     answer: (workDir) => orNothing(() => {
       const path = join(workDir, ANSWER_FILE);
       const stat = lstatSync(path);
