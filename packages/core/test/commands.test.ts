@@ -736,6 +736,21 @@ test("a consolidate step killed after an edit, or while an item waits for its ba
   }
 });
 
+test("a consolidate step killed with one batch at work and an item that waits for the next asks no batch until a retry", () => {
+  const world = new World({ name: "fold", nodes: [
+    { id: "fan", type: "agent", goal: "do {item}", fanout: { goal: "do {item}", items: ["p", "q", "r", "s"], quorum_mode: "all" } },
+    agent("fold", { after: ["fan"], consolidate: { from: "fan", batch: 2 } }),
+  ], result: "fold" });
+  for (const at of [0, 1, 2]) world.end(`fan#${String(at)}`, { ok: at });
+  assert.deepEqual(world.atWork, ["fan#3", "fold#1"]);
+  world.tell({ do: "kill", step: "fold" });
+  world.end("fan#3", { ok: 3 });
+  assert.deepEqual([world.atWork, world.view.state === "over" && world.view.verdict], [[], "failed"]);
+  assert.deepEqual(steps(world.tell({ do: "retry" })), ["fold"]);
+  for (const key of world.atWork) world.end(key, { consolidated: 2 });
+  assert.equal(world.state("fold"), "done");
+});
+
 test("an amendment builds a consolidate step whose inputs could not be read again, and reads them", () => {
   const world = new World({ name: "fold", nodes: [
     { id: "fan", type: "agent", goal: "do {item}", fanout: { goal: "do {item}", items: ["p", "q"] } },
