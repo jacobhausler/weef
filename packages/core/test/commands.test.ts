@@ -517,6 +517,36 @@ test("a killed consolidate step stays down when another step is edited, and a re
   assert.deepEqual(world.atWork, ["fold#3@2", "fold#4@2"]);
 });
 
+test("a consolidate step killed after an edit, or while an item waits for its batch, asks no batch until a retry", () => {
+  for (const edited of [true, false]) {
+    const world = new World({ name: "fold", nodes: [
+      { id: "fan", type: "agent", goal: "do {item}", fanout: { goal: "do {item}", items: ["p", "q"], quorum_mode: "all" } },
+      agent("fold", { after: ["fan"], consolidate: { from: "fan", batch: 2 } }),
+    ], result: "fold" });
+    world.end("fan#0", { ok: 0 });
+    if (edited) world.amend((graph) => { goalOf(graph, "fold", "another"); });
+    world.tell({ do: "kill", step: "fold" });
+    world.end("fan#1", { ok: 1 });
+    assert.deepEqual([world.atWork, world.view.state === "over" && world.view.verdict], [[], "failed"], "a killed step was started");
+    world.tell({ do: "retry" });
+    assert.equal(world.atWork.length, 1, "a retry did not ask the killed step again");
+  }
+});
+
+test("an amendment builds a consolidate step whose inputs could not be read again, and reads them", () => {
+  const world = new World({ name: "fold", nodes: [
+    { id: "fan", type: "agent", goal: "do {item}", fanout: { goal: "do {item}", items: ["p", "q"] } },
+    agent("ctx"),
+    agent("fold", { after: ["fan", "ctx"], inputs: ["ctx.rules"], consolidate: { from: "fan", batch: 2 } }),
+  ], result: "fold" });
+  world.end("ctx#0", { rules: "count twice" });
+  world.tell({ do: "stop" });
+  world.amend(() => {});
+  world.end("fan#0@1", { ok: 0 }).end("fan#1@1", { ok: 1 });
+  assert.deepEqual(world.atWork, ["fold#1@1"]);
+  assert.match(world.sent.at(-1)?.text ?? "", /count twice/u, "the batch was asked without its inputs");
+});
+
 test("an edited consolidate step is asked to fold the answers that its fan-out has", () => {
   const world = new World({ name: "fold", nodes: [
     { id: "fan", type: "agent", goal: "do {item}", fanout: { goal: "do {item}", items: ["p", "q"] } },
