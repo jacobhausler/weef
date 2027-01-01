@@ -45,7 +45,7 @@ type LaunchErrorType =
   | "engine_loop_not_wired"
   /** A `{run.KEY}` is left in the argv of a check: only a saved graph fills that, and only from its values. */
   | "unbound_run_ref"
-  /** The `params` contract, with every violation in it. */
+  /** The `params` contract, with every violation in it, or the graph that it chose is not valid. */
   | "params_contract"
   /** A seed (string) binding was handed a graph with a `run_context` contract. */
   | "run_context_contract_seed"
@@ -79,18 +79,18 @@ const fail = (refusal: LaunchRefusal): LaunchResult => ({ ok: false, ...refusal 
 /** What no value of a launch can repair in the graph that was chosen, and is said before one is asked for: a profile or model that
  *  is wrong as it is written, a `{run.KEY}` in a check that this launch never fills or in a path that leads to no program whatever it
  *  says, and a key that this harness does not serve. */
-function beyondValues(graph: MutableJsonObject, env: ValidateEnv, every: LaunchArgs["everyText"]): LaunchRefusal | null {
+function beyondValues(graph: MutableJsonObject, env: ValidateEnv, every: LaunchArgs["everyText"], invalid: typeof graphInvalid): LaunchRefusal | null {
   const routed = routeNodes(structuredClone(graph), env, (_step, _field, text) => firstRunKey(text) !== null);
   if (!routed.ok) return graphInvalid(routed.errors);
-  return checkRefusal(graph, env, (step) => fillsAll(step, every)) ?? unservedKeys(graph, env) ?? reworkRefusal(graph);
+  return checkRefusal(graph, env, (step) => fillsAll(step, every), invalid) ?? unservedKeys(graph, env) ?? reworkRefusal(graph);
 }
 
 /** What is wrong in the checks of a graph, whatever is given to a `{run.KEY}` of theirs that still `waits` for its value. */
-function checkRefusal(graph: MutableJsonObject, env: ValidateEnv, waits: NodeCtx["waits"]): LaunchRefusal | null {
+function checkRefusal(graph: MutableJsonObject, env: ValidateEnv, waits: NodeCtx["waits"], invalid: typeof graphInvalid): LaunchRefusal | null {
   const unbound = unboundArgvRefs(graph, waits);
   if (unbound !== null) return unbound;
   const paths = nodesOf(graph).flatMap((node) => checkErrors(node, env));
-  return paths.length > 0 ? graphInvalid(some(paths)) : null;
+  return paths.length > 0 ? invalid(some(paths)) : null;
 }
 
 /** What a launch may say. `name` overrides the graph's own; the two widths are refused when the graph
@@ -169,25 +169,19 @@ export function materialize(input: unknown, args: LaunchArgs, env: ValidateEnv):
   let binding: RunContextTold | undefined = told;
   let stamped: Record<string, string> | undefined;
 
+  const invalid = asRead["params"] === undefined ? graphInvalid : chosenInvalid;
   if (asRead["params"] !== undefined) {
     const seam = resolveParams(asRead, told, env, args);
     if ("refusal" in seam) return fail(seam.refusal);
     // The choice was made in the graph as it is written, so the defaults and presets are those of what was chosen.
     const patched = judge(seam.graph, env, { baked: seam.baked, waits });
-    if (!patched.ok) {
-      return {
-        ok: false,
-        errorType: "params_contract",
-        error: `params contract: materialized graph invalid — ${graphErrorRow(patched.errors[0])}`,
-        errors: some(patched.errors.map((row) => ({ ...row, msg: `materialized graph invalid: ${row.msg}` }))),
-      };
-    }
+    if (!patched.ok) return fail(invalid(patched.errors));
     judged = patched;
     binding = { kind: "map", map: seam.binding };
     stamped = seam.binding;
   }
   let concrete: MutableJsonObject = { ...structuredClone(judged.baked), name: named };
-  const hopeless = beyondValues(concrete, env, args.everyText);
+  const hopeless = beyondValues(concrete, env, args.everyText, invalid);
   if (hopeless !== null) return fail(hopeless);
   if (stamped === undefined) {
     const contract = obj(concrete["run_context"]) as MutableJsonObject | undefined;
@@ -219,7 +213,7 @@ export function materialize(input: unknown, args: LaunchArgs, env: ValidateEnv):
     if (args.everyText !== undefined) {
       // The rules hold for what the texts say now.
       const after = judge(concrete, env, { authored: false, baked: concrete, waits: isOpen });
-      if (!after.ok) return fail(graphInvalid(after.errors));
+      if (!after.ok) return fail(invalid(after.errors));
       judged = after;
     }
   }
@@ -232,7 +226,7 @@ export function materialize(input: unknown, args: LaunchArgs, env: ValidateEnv):
   const routed = routeNodes(concrete, env, isOpen);
   if (!routed.ok) return fail(graphInvalid(routed.errors));
 
-  const wrong = checkRefusal(concrete, env, isOpen);
+  const wrong = checkRefusal(concrete, env, isOpen, invalid);
   if (wrong !== null) return fail(wrong);
 
   const strings = submitted.warnings.filter((row): row is string => typeof row === "string");
@@ -401,7 +395,7 @@ function resolveParams(graph: MutableJsonObject, told: RunContextTold | undefine
     }
   }
   if (violations.length > 0) {
-    return { refusal: (chose ? beyondValues(baked(settled), env, every) : null) ?? violationRefusal(violations) };
+    return { refusal: (chose ? beyondValues(baked(settled), env, every, chosenInvalid) : null) ?? violationRefusal(violations) };
   }
 
   return { graph: concrete, baked: baked(kept), binding: eff };
@@ -628,6 +622,15 @@ function some(rows: readonly GraphError[]): NonEmpty<GraphError> {
 
 function graphInvalid(errors: NonEmpty<GraphError>): LaunchRefusal {
   return { errorType: "graph_invalid", error: `graph invalid: ${graphErrorRow(errors[0])}`, errors };
+}
+
+/** A fault of the graph that was chosen out of one with `params`: another choice may be without it. */
+function chosenInvalid(errors: NonEmpty<GraphError>): LaunchRefusal {
+  return {
+    errorType: "params_contract",
+    error: `params contract: materialized graph invalid — ${graphErrorRow(errors[0])}`,
+    errors: some(errors.map((row) => ({ ...row, msg: `materialized graph invalid: ${row.msg}` }))),
+  };
 }
 
 /** One row, one message: the refusals that name exactly one field and nothing else. */

@@ -568,6 +568,27 @@ test("a check that nobody gave values to judges what is known, and names no valu
   assert.match(given.out.refused.error, /argv\[0\] "nowhere-to-be-found" is not resident/u);
 });
 
+test("save keeps a graph that only its present choice makes wrong, also where that shows beside a `{run.KEY}` or once the values are in place", async () => {
+  const at = atWith();
+  const params = { size: { kind: "tune", domain: ["l", "s"], default: "l" }, root: { kind: "tune", domain: ["/opt/cache"], default: "/opt/cache" }, n: { kind: "pin" } };
+  const starts = (path: string): object => ({ wait: { every_s: 1, timeout_s: 9, until_argv: [path] } });
+  const asks = { question: "Go?", options: ["ship", "stop"], default_option: "ship", hold_timeout: 9 };
+  for (const [name, step, chosen, says] of [
+    ["cached", starts("/bin/ls"), starts("/opt/cache/{run.size}"), /argv\[0\] .{1,3}\/opt\/cache\/\{run\.size\}.{1,3} is not resident/u],
+    ["brought", starts("/bin/ls"), starts("{run.root}/{run.n}"), /argv\[0\] .{1,3}\/opt\/cache\/\{run\.n\}.{1,3} is not resident/u],
+    ["offered", asks, { options: ["ship {run.size}", "stop"] }, /default_option .{1,3}ship.{1,3} must be one of the gate's options/u],
+  ] as const) {
+    const nodes = [{ id: "e", type: "echo", output: "{run.n} in {run.root}" }, { id: "g", type: "gate", ...step, by: { size: { l: chosen } } }];
+    const { warnings } = await at.ok("save", name, at.file(`${name}.json`, { name, params, nodes }));
+    assert.equal(warnings.length, 1, JSON.stringify(warnings));
+    assert.match(warnings[0], /^a launch of it is refused here: /u);
+    const from = await at.weef("validate", "--from", name);
+    assert.equal(from.code, 2, JSON.stringify(from.out));
+    for (const error of [warnings[0], from.out.refused.error, (await at.ok("library", name, "--check")).check.error]) assert.match(String(error), says);
+    await at.ok("run", "--from", name, "--values", '{"size":"s","n":"x"}', "--dry-run");
+  }
+});
+
 test("a graph file says where a `{run.KEY}` stays in an option, a default or an echo output, and a saved graph only where it fills none", async () => {
   const at = atWith();
   await at.ok("save", "inner", at.file("inner.json", { name: "inner", nodes: [{ id: "e", type: "echo", output: "inner {run.v}" }] }));
