@@ -64,6 +64,10 @@ const failure = (error: unknown): ChildDeath => {
   return { kind: "model-error", detail: words, ...(isAtLimit ? { cause: "quota" as const } : status === undefined ? {} : { cause: status }) };
 };
 
+/** How Codex says that it lost a connection with a reply under way, also when it goes on to try again. It begins with the same words for a
+ *  request that it could not send. */
+const BROKE_OFF = /stream disconnected before completion: (?!error sending request)/u;
+
 /** A count of the whole thread so far, whose input includes what came from the cache. */
 const usedOf = (usage: Readonly<Record<string, unknown>>): Used => {
   const input = num(usage.input_tokens);
@@ -108,6 +112,7 @@ const hear = ({ stdout }: Printed): Heard => {
   let session: string | undefined;
   let total: Used | undefined;
   let end: Heard["end"];
+  let brokeOff = false;
   for (const event of linesOf(stdout)) {
     const type = event.type;
     if (type === "thread.started" && typeof event.thread_id === "string") session = event.thread_id;
@@ -132,9 +137,13 @@ const hear = ({ stdout }: Printed): Heard => {
       if (isRecord(event.usage)) total = usedOf(event.usage);
     }
     if (type === "turn.failed") end = failure(event.error);
+    if (type === "error" || type === "turn.failed") brokeOff ||= BROKE_OFF.test(JSON.stringify(event));
   }
   flush();
-  return { ...(session === undefined ? {} : { session }), turns, ...(total === undefined ? {} : { total }), ...(end === undefined ? {} : { end }) };
+  return {
+    ...(session === undefined ? {} : { session }), turns, ...(total === undefined ? {} : { total }), ...(end === undefined ? {} : { end }),
+    ...(brokeOff ? { brokeOff } : {}),
+  };
 };
 
 const adapter = { name: "codex", home: "CODEX_HOME", program: { name: "codex", install: "install Codex: https://developers.openai.com/codex/cli" }, refuse, start, hear, used, keepsMaxTurns: false, session: { env: "CODEX_THREAD_ID", meta: "threadId" } } satisfies Adapter;

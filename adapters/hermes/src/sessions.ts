@@ -2,7 +2,7 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import type { Session, Used } from "@weefco/weef";
+import type { Placed, Session, Used } from "@weefco/weef";
 import { rootOf } from "./homes.ts";
 
 export type Bill = {
@@ -61,6 +61,23 @@ export function billsOf(home: string, sessions: readonly string[]): ReadonlyMap<
   }
 }
 
+/** How a request begins that a compaction says once more, because the agent that had it was still at work on it. */
+const RESTATED = "[STILL IN PROGRESS — this is the active request";
+
+/** The messages that were said to this session, in their order, each with whether a reply of the model came after it, or nothing when the
+ *  books cannot be read. One without a reply ends where it says older requests once more, as the agent had those before. That can be behind
+ *  a summary, or in `api_content` alone. */
+export function readIn(session: string, home: string): readonly { readonly text: string; readonly replied: boolean }[] | undefined {
+  let db: DatabaseSync | undefined;
+  try {
+    db = opened(join(home, "state.db"));
+    return db?.prepare(`SELECT COALESCE(content, '') || char(10) || COALESCE(api_content, '') AS text,
+      id < (SELECT MAX(id) FROM messages WHERE session_id = ? AND role = 'assistant' AND (COALESCE(display_kind, '') = '' OR COALESCE(tool_calls, '') <> '')) AS replied
+      FROM messages WHERE session_id = ? AND role = 'user' ORDER BY id`).all(session, session)
+      .map(({ text, replied }) => ({ text: replied === 1 ? String(text) : String(text).split(RESTATED, 1).join(""), replied: replied === 1 }));
+  } catch { return undefined; } finally { db?.close(); }
+}
+
 type Row = Readonly<Record<string, unknown>>;
 
 /** Rows of a store, and none when there is no store, or it is busy or has another shape. */
@@ -107,6 +124,20 @@ export function chatNow({ id, chat }: Session, home: string): string {
   const now = old === undefined ? undefined : sessionOf(String(chat), home);
   // A client of the API may give its own session the key of a chat.
   return now !== undefined && now["source"] === old?.["source"] && keyOf(String(now["id"]), home) === chat ? String(now["id"]) : id;
+}
+
+const MARKS = ["_delegate_from", "_branched_from", "_reset_from", "_chat_adopted"].map((mark) => `json_extract(CASE WHEN json_valid(model_config) THEN model_config END, '$.${mark}')`).join(", ");
+
+/** A session and those whose work it does: the one that it is a sub-agent of, and the one that it goes on for since that was too long. Hermes
+ *  marks the first, and it marks a branch, what comes after a `/new` and a sub-agent that somebody made his chat: these have a session
+ *  before them too, and do not work for it. */
+export function worksFor(session: string, home: string): readonly Placed[] {
+  return rowsOf(home, `WITH RECURSIVE line (id, folder, source, before, sub, branch, reset, adopted) AS (
+      SELECT id, cwd, source, parent_session_id, ${MARKS} FROM sessions WHERE id = ?
+      UNION SELECT above.id, above.cwd, above.source, above.parent_session_id, ${MARKS} FROM line JOIN sessions above ON above.id = line.before
+        WHERE line.sub = above.id AND line.adopted IS NULL
+          OR above.end_reason = 'compression' AND line.source <> 'tool' AND above.id NOT IN (IFNULL(line.sub, ''), IFNULL(line.branch, ''), IFNULL(line.reset, '')))
+    SELECT id, IFNULL(folder, '') AS folder FROM line`, session).map(({ id, folder }) => ({ id: String(id), folder: String(folder) }));
 }
 
 /** Whether a session of this home has worked on the prompt with this id. */

@@ -6,14 +6,19 @@ import { agent, box, CLI, until } from "./support/box.ts";
 
 const holds = { "a#0": { says: { ok: true }, holds: true }, "b#0": { says: { ok: true }, holds: true }, "c#0": { says: { ok: true }, holds: true } };
 
-test("an agent may not stop, kill, amend, retry or release its own run or one above it, and may stop and release the run it started", async () => {
+for (const by of ["the variables of its program", "its session, in a command that its harness started elsewhere"]) test(`an agent may not stop, kill, amend, retry or release its own run or one above it, and may stop and release the run it started: known by ${by}`, async () => {
   const at = box(holds);
+  /** What a command of the agent that was started last finds around it. */
+  const agentOf = async (run: string, count: number): Promise<Readonly<Record<string, string>>> => {
+    const { session, cwd: folder } = (await until(at.calls, (all) => all.length === count)).at(-1) ?? assert.fail();
+    if (by.startsWith("the variables")) return { WEEF_RUN: run };
+    at.file("script.json.sessions", { [session]: [{ id: session, folder }] });
+    return { STANDIN_SESSION: session };
+  };
   const top = await at.start([agent("a")]);
-  await until(at.calls, (all) => all.length === 1);
-  const inner = String((await at.weefAs({ WEEF_RUN: top }, "run", at.graph([agent("b")]))).out.run);
-  await until(at.calls, (all) => all.length === 2);
+  const inner = String((await at.weefAs(await agentOf(top, 1), "run", at.graph([agent("b")]))).out.run);
+  const own = await agentOf(inner, 2);
   const patch = at.file("patch.json", { patch: {} });
-  const own = { WEEF_RUN: inner };
   const tries = [
     ["stop", inner],
     ["kill", inner, "b"],

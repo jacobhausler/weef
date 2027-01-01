@@ -5,7 +5,7 @@ import { chatOf, prompt, steer } from "./gateway.ts";
 import { hermesBin, homeOf, homeOr, rootOf } from "./homes.ts";
 import { dirty, rules, unfenced, unkeptIn, willing } from "./keys.ts";
 import { missing, namesFor, unknownProviders } from "./models.ts";
-import { usedBy } from "./sessions.ts";
+import { readIn, usedBy, worksFor } from "./sessions.ts";
 import { complaintIn, endOf, isPaused, readStream, sessionIn, usedIn } from "./stream.ts";
 
 const PROGRAMS = ["scripts", "plugins", "installs"];
@@ -63,7 +63,8 @@ export default {
   home: "HERMES_HOME",
   // WEEF_HERMES_BIN names the program itself, so only a bare `hermes` is looked for on the PATH.
   ...(process.env["WEEF_HERMES_BIN"] ? {} : { program: { name: "hermes", install: "install Hermes Agent: https://hermes-agent.nousresearch.com" } }),
-  session: { env: "HERMES_SESSION_ID" },
+  // The gateway runs the commands of every session.
+  session: { env: "HERMES_SESSION_ID", worksFor: ({ id, home }) => worksFor(id, homeOr(home)) },
   vars: ({ id, runDir, home }) => ({ HERMES_HOME: homeOr(home), [RUN_NAMES[0]]: runDir, [RUN_NAMES[1]]: id }),
   door: (graph, set) => {
     const home = homeOr(set);
@@ -91,5 +92,5 @@ export default {
   },
   unkept: unkeptIn,
   used: ({ id, home, profile }) => usedBy(id, homeOf(homeOr(home), profile)),
-  talk: { prompt, steer, chatOf, callOf },
+  talk: { prompt, steer, read: (to) => readIn(to.id, homeOf(homeOr(to.home), to.profile)), chatOf, callOf },
 } satisfies Adapter;

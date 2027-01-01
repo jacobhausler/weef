@@ -158,6 +158,16 @@ test("a 401 names the login command and keeps what the harness said", () => {
   assert.deepEqual(heard.end, { kind: "model-error", detail: "not logged in: run codex login (unexpected status 401 Unauthorized: Invalid API key)", cause: "login" });
 });
 
+test("a reply that broke off is said, as it has no turn, and a request that was refused or never sent is none", () => {
+  const isSaid = (...messages: readonly string[]): boolean | undefined => adapter.hear({
+    stdout: messages.map((message, at) => JSON.stringify(at === messages.length - 1 ? { type: "turn.failed", error: { message } } : { type: "error", message: `Reconnecting... 1/5 (${message})` })).join("\n"), stderr: "",
+  }).brokeOff;
+  const [cut, refused, limited, unsent] = ["stream disconnected before completion: stream closed before response.completed", "unexpected status 503 Service Unavailable: overloaded",
+    "exceeded retry limit, last status: 429 Too Many Requests", "stream disconnected before completion: error sending request for url (http://127.0.0.1:1/v1/responses)"] as const;
+  assert.deepEqual([[cut], [cut, refused], [refused, cut]].map((messages) => isSaid(...messages)), [true, true, true]);
+  assert.deepEqual([[refused], [limited], [unsent], [unsent, refused]].map((messages) => isSaid(...messages)), [undefined, undefined, undefined, undefined]);
+});
+
 test("an MCP tool call's result keeps the text of its content blocks", () => {
   const tool = adapter.hear({ stdout: file("mcp.jsonl"), stderr: "" }).turns.find((turn) => turn.role === "tool");
   assert.deepEqual(tool?.parts, [{ kind: "text", text: "poked" }]);

@@ -25,7 +25,8 @@ export type Adapter = {
   /** The program that works on one prompt. It finds the prompt on its stdin, and is started in the work dir of its agent. */
   readonly start: (ask: Ask) => Program;
   /** What such a program has printed. It is asked again and again while the program runs, each time with all there is by then, and
-   *  once it is over: the last line may be half a line, and a line it does not know is no error. */
+   *  once it is over: the last line may be half a line, and a line it does not know is no error. Before the host starts a round of
+   *  an agent again (`start`), it hears every earlier round of that agent once more, in their order and the last one last. */
   readonly hear: (printed: Printed) => Heard;
   /** Whether `hear` makes nothing of this line of stdout, for a program that prints much which nobody reads. The host then does not
    *  hold it, and `hear` never sees it. The line may be half a line. */
@@ -36,7 +37,11 @@ export type Adapter = {
   readonly paceS?: number;
   /** Where a program that one of its sessions starts finds the id of that session: the name of a variable, and the key in the
    *  `_meta` of an MCP call. Agents are started without the variable, so that none passes for the session around it. */
-  readonly session?: { readonly env: string; readonly meta?: string };
+  readonly session?: { readonly env: string; readonly meta?: string;
+    /** For a harness that starts the commands of a session outside the program that weef started, so that they find no variable of
+     *  ours: this session and those whose work it does, or none when the harness does not know it. By them weef tells that an agent
+     *  asks. */
+    readonly worksFor?: (of: Session) => readonly Placed[] };
   /** The variable that says which home of the harness a program uses, with its settings and its login. A run keeps the value it was
    *  started with, so a driver that somebody else starts later uses the same one. */
   readonly home?: string;
@@ -72,6 +77,9 @@ export type Objection = { readonly step: string; readonly why: string };
  *  chat with it that it was of when it started the run (`Talk.chatOf`). */
 export type Session = { readonly id: string; readonly home?: string; readonly profile?: string; readonly chat?: string };
 
+/** A session and the folder that its harness has for it. */
+export type Placed = { readonly id: string; readonly folder: string };
+
 /** Both reject with `Unreached` when the session is not to be had now, and its message says why. */
 export type Talk = {
   /** Gives a session a prompt that nobody typed. Two with one `id` are one prompt. A session in the middle of a turn gets nothing
@@ -80,6 +88,9 @@ export type Talk = {
   readonly prompt: (to: Session, message: () => { readonly text: string; readonly id: string } | undefined, queue: boolean) => Promise<"taken" | "busy">;
   /** Hands a text to the turn that a session is in, which reads it before it goes on. */
   readonly steer: (to: Session, text: string) => Promise<void>;
+  /** The messages that were said to this session, in their order, each with whether a reply of the model came after it, and without what
+   *  the harness only said again to a model that had it; nothing when the harness cannot say. */
+  readonly read?: (to: Session) => readonly { readonly text: string; readonly replied: boolean }[] | undefined;
   /** The chat that a session is of now, for a harness where a chat can go on in another session, and a session in another chat. Asked when
    *  the session starts a run: later nobody can tell whether the run is one of that chat. */
   readonly chatOf?: (of: Session) => string | undefined;
@@ -164,6 +175,9 @@ export type Heard = {
    *  again gets past. `limit` is for a harness that says itself that it asks nothing until a limit is over, with the end of it in
    *  `untilMs` when it names one: the step waits for that. Words in `detail` can go before a status. */
   readonly end?: "complete" | ChildDeath;
+  /** The connection was lost when the model may have begun its reply, and no turn says so: a harness that has something of such a reply
+   *  gives it as a turn that is not `answered`, and leaves this out. */
+  readonly brokeOff?: true;
   /** What of its stderr says why it died, for a harness that writes other things there too. Left out, all of it does. */
   readonly complaint?: string;
 };

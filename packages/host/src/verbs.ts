@@ -4,15 +4,17 @@ import * as Result from "effect/Result";
 import * as Schedule from "effect/Schedule";
 import { amendment, staleRevision, wouldRetry, type Receipt } from "@weefco/weef-core";
 import { allowedIn, NEEDED, type Yes } from "./approval.ts";
+import { whoAsks } from "./asker.ts";
 import { readConfig } from "./config.ts";
 import { dispatch } from "./dispatch.ts";
-import { keeper, RUN_ENV, tellRun } from "./driver.ts";
+import { keeper, tellRun } from "./driver.ts";
 import { harnessOf, installedHarnesses } from "./harnesses.ts";
 import { inRun, weefHome } from "./places.ts";
 import { runOf as runOfLane } from "./lanes.ts";
 import { amending, diskHere, envOf, judged, startable, refusedBy, refuseFolded, refuseJudged, refuseUnserved, started, sourceIn, type Launch } from "./launch.ts";
 import { cardOf, everySaved, inEntry, keep, nameOf, savedGraph, tagsOf, turnLimitWarning, whole, type Source } from "./library.ts";
 import { hasRead, unheard } from "./news.ts";
+import { textFates } from "./notes.ts";
 import { graphOf, patched } from "./patch.ts";
 import { Refused } from "./refused.ts";
 import type { Request } from "./request.ts";
@@ -173,8 +175,12 @@ const checked = (request: Request) => Effect.gen(function* () {
 const shown = (id: string, { detail }: Request, { owner }: Caller, codeOf: (status: Status) => Reply["code"] = () => 0): Effect.Effect<Reply, Refused> => Effect.gen(function* () {
   const dir = yield* dirOf(id);
   const { status, document } = yield* runOf(id);
+  const adapter = (yield* Effect.orElseSucceed(harnessOf(status.about.harness), () => undefined))?.adapter;
+  const fates = yield* Effect.scoped(Effect.map(openStore(dir, { readOnly: true }),
+    (store) => Object.fromEntries(status.view.steps.map((step) => [step.id, textFates(store, adapter, dir, step)]))));
+  // Last: who is refused here has read nothing.
   yield* hasRead(owner, dir, status.view.notices);
-  return { said: detail === true ? detailed(status, dir, document) : brief(status, dir, document), code: codeOf(status) };
+  return { said: detail === true ? detailed(status, dir, document, fates) : brief(status, dir, document, fates), code: codeOf(status) };
 });
 
 /** Until a run is over or asks something: for its owner also a failed step he has not heard of, and a run that no process drives is
@@ -202,11 +208,10 @@ const receiptOf = (receipt: Receipt): Reply => ({ said: receipt, code: "refused"
 const revisionOf = ({ revision }: Request): { readonly revision?: number } => revision === undefined ? {} : { revision };
 /** An agent works for one run: it may not stop, kill, amend, retry or release that run, nor one above it in the chain of runs that started it. */
 const ownRun = (id: string, doing: string): Effect.Effect<void, Refused> => Effect.gen(function* () {
-  const own = process.env[RUN_ENV];
-  if (own === undefined || own === "") return;
+  const own = (yield* whoAsks)?.run;
   let at: string | undefined = own;
   while (at !== undefined) {
-    if (at === id) return yield* Effect.fail(new Refused(`an agent of the run in ${own} may not ${doing} the run in ${id}: it may do that only to a run that it started itself`, 2, "own_run"));
+    if (at === id) return yield* Effect.fail(new Refused(`an agent of the run in ${String(own)} may not ${doing} the run in ${id}: it may do that only to a run that it started itself`, 2, "own_run"));
     const found: Option.Option<Kept> = yield* Effect.option(runOf(at));
     at = found._tag === "Some" ? found.value.status.about.parent : undefined;
   }
