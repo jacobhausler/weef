@@ -7,11 +7,14 @@ import { corpusEnv } from "./recorded/corpus-env.ts";
 import { open, want } from "../src/index.ts";
 import { gauntletCase, rng, type Rng } from "./support/gen.ts";
 import { NO_FILES } from "./support/simulate.ts";
+import { SHAPES } from "../src/grammar/types.ts";
 
-const CASES = 48;
+const CASES = process.env["GAUNTLET_DEEP"] === "1" ? 4000 : 96;
 const SEED = 20261231;
 const KEYS = ["ALPHA", "beta_2", "C3", "topic", "item_7", "Word", "K1", "zz9", "N_4", "gamma", "x", "ID"] as const;
 const SUFFIXES = ["", " two words", "; semi", " 'one'", ' "two"'] as const;
+/** What a person may ask or say. Where a text goes to an agent, a person or an echo it is data, whatever it looks like. */
+const ANYTHING = [" why does {run.*} fail?", "{run.", " {run.beta_2}", " {x} }{", "\n{run.a b}\n", ' "{run.}" \'{\''] as const;
 
 type JsonObject = { [key: string]: unknown };
 
@@ -24,6 +27,10 @@ function fill(text: string, values: Readonly<Record<string, string>>): string {
   return text.replace(REF, (whole, key: string) => Object.hasOwn(values, key) ? values[key] as string : whole);
 }
 
+/** The twin has no reference in a text by hand, which would be the author's: it is launched with another word there. */
+const spelled = (value: string): string => value.replaceAll("{run.", "{said.");
+const asSaid = (launch: string): string => launch.replaceAll("{said.", "{run.");
+
 /** The places a saved graph fills: the render surface every launch fills, and the literal places only it fills. */
 function fillNode(node: JsonObject, values: Readonly<Record<string, string>>, saved: boolean): void {
   for (const key of ["goal", "context", "question"]) {
@@ -34,15 +41,17 @@ function fillNode(node: JsonObject, values: Readonly<Record<string, string>>, sa
   if (!saved) return;
   if (node["type"] === "echo" && typeof node["output"] === "string") node["output"] = fill(node["output"] as string, values);
   if (Array.isArray(node["options"])) node["options"] = (node["options"] as unknown[]).map((one) => typeof one === "string" ? fill(one, values) : one);
+  if (typeof node["default_option"] === "string") node["default_option"] = fill(node["default_option"], values);
   const { wait, bead_close: close } = node;
   if (isObj(wait) && Array.isArray(wait["until_argv"])) wait["until_argv"] = (wait["until_argv"] as string[]).map((one) => fill(one, values));
   if (isObj(close)) node["bead_close"] = Object.fromEntries(Object.entries(close).map(([key, text]) => [key, fill(String(text), values)]));
 }
 
-function twinOf(graph: JsonObject, values: Readonly<Record<string, string>>, saved: boolean): JsonObject {
+function twinOf(graph: JsonObject, given: Readonly<Record<string, string>>, saved: (id: unknown) => boolean): JsonObject {
+  const values = Object.fromEntries(Object.entries(given).map(([key, value]) => [key, spelled(value)]));
   const { params: _choice, ...out } = structuredClone(graph);
   out["nodes"] = (out["nodes"] as JsonObject[]).filter((node) => node["where"] === undefined).map(({ by, ...node }) => ({ ...node, ...(isObj(by) ? (by as { size: { s: JsonObject } }).size.s : {}) }));
-  for (const node of out["nodes"] as JsonObject[]) fillNode(node, values, saved);
+  for (const node of out["nodes"] as JsonObject[]) fillNode(node, values, saved(node["id"]));
   return out as JsonObject;
 }
 
@@ -66,17 +75,26 @@ function makeCase(seed: number, at: number): { readonly graph: JsonObject; reado
     return ref(key);
   };
   const free = (role: string): string => `v${String(at)}-${role}${r.pick(SUFFIXES)}`;
+  const anything = (role: string): string => `${free(role)}${r.chance(0.3) ? r.pick(ANYTHING) : ""}`;
   for (const node of graph["nodes"] as JsonObject[]) {
     const kind = node["type"];
-    if (typeof node["goal"] === "string") node["goal"] = `${node["goal"] as string} ${put(take(), free("goal"), "goal")}`;
-    if ((kind === "agent" || kind === "gate") && r.chance(0.4)) node["context"] = `ctx ${put(take(), free("ctx"), "context")}`;
-    if (typeof node["question"] === "string") node["question"] = `${node["question"] as string} ${put(take(), free("question"), "question")}?`;
+    // It is refused whatever else is so, and which of two reasons is said first may differ.
+    delete node["rework"];
+    // A goal beside a fan-out is asked for braces, as the goal of the fan-out is.
+    if (typeof node["goal"] === "string") node["goal"] = `${node["goal"] as string} ${put(take(), isObj(node["fanout"]) ? free("goal") : anything("goal"), "goal")}`;
+    if ((kind === "agent" || kind === "gate") && r.chance(0.4)) node["context"] = `ctx ${put(take(), anything("ctx"), "context")}`;
+    if (typeof node["question"] === "string") node["question"] = `${node["question"] as string} ${put(take(), anything("question"), "question")}?`;
     const fanout = node["fanout"];
     if (isObj(fanout) && typeof fanout["goal"] === "string") fanout["goal"] = `${fanout["goal"] as string} ${put(take(), free("fanout"), "fanout.goal")}`;
-    if (kind === "echo" && r.chance(0.7)) node["output"] = `said ${put(take(), free("echo"), "output")}`;
+    if (kind === "echo" && r.chance(0.7)) node["output"] = `said ${put(take(), anything("echo"), "output")}`;
     if (Array.isArray(node["options"]) && r.chance(0.7)) {
       const options = node["options"] as unknown[];
-      node["options"] = [`pick ${put(take(), free("option"), "options[0]")}`, ...options.slice(1)];
+      const key = take();
+      const value = anything("option");
+      const first = `pick ${put(key, value, "options[0]")}`;
+      node["options"] = [first, ...options.slice(1)];
+      // A default that is an option as it is written, or only once the value is in its place.
+      if (node["wait"] === undefined) node["default_option"] = r.pick([first, options[1], ...(value.includes("{run.") ? [] : [`pick ${value}`])]);
     }
   }
   // Only a saved graph has these filled.
@@ -89,12 +107,15 @@ function makeCase(seed: number, at: number): { readonly graph: JsonObject; reado
   return { graph, values, placed, missingKey: r.pick(placed).key };
 }
 
-/** The same case behind a choice: a step that `where` takes away, whose value nobody gives, and a text that `by` brings in. */
-function chosen(made: ReturnType<typeof makeCase>): ReturnType<typeof makeCase> {
+/** The same case behind a choice: a step that `where` takes away, whose value nobody gives, and the texts, the shape and the
+ *  default that `by` brings in. */
+function chosen(made: ReturnType<typeof makeCase>, r: Rng): ReturnType<typeof makeCase> {
   const nodes = [...made.graph["nodes"] as JsonObject[],
     { id: "gone", type: "gate", wait: { every_s: 1, timeout_s: 9, until_argv: ["/bin/test", "{run.nobody}"] }, where: { param: "size", in: ["l"] } },
-    { id: "patched", type: "echo", output: "plain", by: { size: { s: { output: "colour {run.colour}" } } } }];
-  const values = { ...made.values, colour: "blue" };
+    { id: "patched", type: "echo", output: "plain", by: { size: { s: { output: "colour {run.colour}" } } } },
+    { id: "shaped", type: "agent", goal: "go", shape: r.pick(SHAPES), by: { size: { s: { shape: r.pick(SHAPES), ...(r.chance(0.5) ? { context: "in {run.colour}" } : {}) }, l: { shape: "build" } } } },
+    { id: "asks", type: "gate", question: "which?", options: ["none"], by: { size: { s: { options: ["take {run.colour}", "no"], default_option: "take {run.colour}" } } } }];
+  const values = { ...made.values, colour: `blue${r.pick(ANYTHING)}` };
   const params = { size: { kind: "tune", domain: ["s", "l"], default: "s" }, nobody: { kind: "pin" }, ...Object.fromEntries(Object.keys(values).map((key) => [key, { kind: "pin" }])) };
   return { ...made, graph: { ...made.graph, params, nodes }, values };
 }
@@ -115,18 +136,30 @@ test("a saved graph with its values and the same graph written out by hand are a
   for (let at = 0; at < CASES; at += 1) {
     const seed = (SEED + at * 7919) >>> 0;
     const plain = makeCase(seed, at);
-    const made = at % 2 === 1 ? chosen(plain) : plain;
+    const made = at % 2 === 1 ? chosen(plain, rng(seed)) : plain;
     const where = `case ${String(at)}`;
 
     // A graph file fills only the render surface; its echo output and gate options stay as written.
-    if (at % 2 === 1) assert.equal(launched(plain.graph, { runContext: plain.values }), launched(twinOf(plain.graph, plain.values, false), {}),
+    if (at % 2 === 1) assert.equal(launched(plain.graph, { runContext: plain.values }), asSaid(launched(twinOf(plain.graph, plain.values, () => false), {})),
       `${where}: a graph file differs from its render-filled twin`);
 
     // A saved graph fills its echo output and gate options besides, after the choice.
     const fromSaved = launched(made.graph, { runContext: made.values, everyText: true });
-    assert.equal(fromSaved, launched(twinOf(made.graph, made.values, true), { everyText: true }),
+    assert.equal(fromSaved, asSaid(launched(twinOf(made.graph, made.values, () => true), { everyText: true })),
       `${where}: a saved graph differs from its hand-filled twin`);
     if (!fromSaved.startsWith("refused")) accepted += 1;
+
+    // A graph file around a saved one: a gate of its own keeps what it offers as it is written, and says so.
+    const own = { id: "own", type: "gate", question: "ship {run.own}?", options: ["ship {run.own}", "no"], default_option: "ship {run.own}" };
+    const theirs = (made.graph["nodes"] as JsonObject[]).map((node) => String(node["id"]));
+    const around: JsonObject = { ...made.graph, nodes: [own, ...made.graph["nodes"] as JsonObject[]], ...(isObj(made.graph["params"]) ? { params: { ...made.graph["params"], own: { kind: "pin" } } } : {}) };
+    const values = { ...made.values, own: `9${ANYTHING[at % ANYTHING.length] as string}` };
+    const fromFile = launched(around, { runContext: values, everyText: theirs });
+    assert.equal(fromFile, asSaid(launched(twinOf(around, values, (id) => id !== "own"), { everyText: theirs })), `${where}: a graph file around a saved graph differs from its twin`);
+    if (!fromFile.startsWith("refused")) {
+      const { warnings } = JSON.parse(fromFile) as { readonly warnings: readonly { readonly node?: string; readonly field?: string }[] };
+      assert.deepEqual(warnings.filter(({ node }) => node === "own").map(({ field }) => field), ["options[0]", "default_option"], where);
+    }
 
     // A value that is not supplied is refused by its key.
     const short: Record<string, string> = { ...made.values };
