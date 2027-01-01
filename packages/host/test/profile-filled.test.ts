@@ -72,15 +72,43 @@ test("a literal unsupported profile is refused in a graph that also holds a refe
   assert.match(same.out.refused.error, /node b: profile: profile 'who' cannot be used/u);
 });
 
-test("a check without values asks the adapter nothing about a profile that it made up, in a `by` case too", async () => {
+test("a check without values does not judge the step whose profile it made up, in a `by` case too, and warns once for it", async () => {
   const at = atWithValues();
-  const file = at.file("cases.json", {
-    name: "cases",
-    params: { size: { kind: "tune", domain: ["s", "l"], default: "l" }, who: { kind: "pin" } },
-    nodes: [{ id: "a", type: "agent", goal: "one", profile: "reader", by: { size: { l: { profile: "{run.who}" } } } }],
+  const graph = (name: string, fallback: string) => at.file(`${name}.json`, {
+    name,
+    params: { size: { kind: "tune", domain: ["s", "l"], default: fallback }, who: { kind: "pin" } },
+    nodes: [{ id: "a", type: "agent", goal: "one {run.who}", profile: "reader", by: { size: { l: { profile: "{run.who}" } } } }],
   });
-  const checked = await at.weef("validate", file);
+  const checked = await at.weef("validate", graph("cases", "l"));
   assert.equal(checked.code, 0, JSON.stringify(checked.out));
+  assert.deepEqual((checked.out.warnings as readonly string[]).filter((line) => line.includes("not judged by the harness")),
+    ["step 'a' was not judged by the harness: its profile 'who' came from a value nobody gave"]);
+
+  const unchosen = await at.weef("validate", graph("cases-other", "s"));
+  assert.equal(unchosen.code, 0, JSON.stringify(unchosen.out));
+  assert.doesNotMatch(JSON.stringify(unchosen.out.warnings), /not judged by the harness/u);
+
+  const dropped = at.file("cases-dropped.json", {
+    name: "cases-dropped",
+    params: { size: { kind: "tune", domain: ["s", "l"], default: "s" }, who: { kind: "pin" } },
+    nodes: [
+      { id: "e", type: "echo", output: "ok" },
+      { id: "b", type: "agent", goal: "two {run.who}" },
+      { id: "a", type: "agent", goal: "one", profile: "{run.who}", where: { param: "size", in: ["l"] } },
+    ],
+  });
+  const gone = await at.weef("validate", dropped);
+  assert.equal(gone.code, 0, JSON.stringify(gone.out));
+  assert.doesNotMatch(JSON.stringify(gone.out.warnings), /not judged by the harness/u);
+
+  const repeated = at.file("cases-repeated.json", {
+    name: "cases-repeated",
+    params: { size: { kind: "tune", domain: ["s", "l"], default: "l" }, who: { kind: "pin" } },
+    nodes: [{ id: "a", type: "agent", goal: "one", profile: "{run.who}", by: { size: { s: { profile: "{run.who}" }, l: { profile: "{run.who}" } } } }],
+  });
+  const once = await at.weef("validate", repeated);
+  assert.equal(once.code, 0, JSON.stringify(once.out));
+  assert.equal((JSON.stringify(once.out.warnings).match(/not judged by the harness/gu) ?? []).length, 1, JSON.stringify(once.out.warnings));
 });
 
 test("a ghost in a step where drops is not judged, and a key only bead_close reads counts as used", async () => {
