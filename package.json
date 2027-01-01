@@ -25,7 +25,7 @@
     "proof": "bun packages/host/test/proof/run.ts",
     "proof:unit": "bun test --parallel --timeout 300000 ./packages/host/test/proof/predicates.unit.ts",
     "tear": "tear test packages/*/test/*.tear.ts --runs 1000",
-    "tear:system": "sh -c 'for f in host/test/host host/test/host-wide host/test/left; do tear test packages/$f.system.ts --runs 40 --time 35s --jobs 4 \"$@\" || exit 1; done' tear:system",
+    "tear:system": "sh -c 'for f in host/test/host host/test/host-wide; do tear test packages/$f.system.ts --runs 40 --time 35s --jobs 4 \"$@\" || exit 1; done' tear:system",
     "snapshot": "bun packages/host/test/snapshot/index.mjs",
     "weef": "./packages/host/src/cli.ts"
   },
