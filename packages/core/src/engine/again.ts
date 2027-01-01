@@ -13,19 +13,23 @@ import { readingEdges } from "./inputs.ts";
 import { readView } from "./plan.ts";
 import { unmetPartial } from "./release.ts";
 import { idsOf, refNodeId } from "./resolve.ts";
-import { decodeWave, encodeWave, liveChildOf, putRow, type ChildKey, type LiveChild, type Paid, type RunWave, type WaveState } from "./run-state.ts";
+import { decodeWave, dropLive, encodeWave, liveChildOf, putRow, type ChildKey, type LiveChild, type Paid, type RunWave, type WaveState } from "./run-state.ts";
 import { abortedBy, closerText, recordFrom, served, type NodeRecord } from "./state.ts";
 
 /** What a child that is still at work has metered by now. */
 export type Spent = (child: ChildKey) => Paid;
 
-/** A run with nothing at work, in which only `on_exit` still starts; what was at work leaves no record, so an amendment may start
- * it again. */
-export function stopped(stored: RunWave, graph: Graph, spent: Spent): RunWave {
+/** A run with nothing at work but its `on_exit` step, when that is among the `begun`, and in which only that step still starts; what
+ * else was at work leaves no record, so an amendment may start it again. */
+export function stopped(stored: RunWave, graph: Graph, begun: readonly ChildKey[], spent: Spent): RunWave {
   const wave = decodeWave(stored, graph);
-  for (const child of wave.live.values()) payLive(wave, child, spent);
+  for (const child of [...wave.live.values()]) {
+    if (child.node.id === graph.on_exit && begun.includes(child.childKey)) continue;
+    payLive(wave, child, spent);
+    dropLive(wave, child);
+  }
   wave.drain.clear();
-  return encodeWave(settled({ ...wave, live: new Map(), stopped: true }, []));
+  return encodeWave(settled({ ...wave, stopped: true }, []));
 }
 
 const KILLED = settleChild({ death: { kind: "killed" } });
@@ -63,7 +67,10 @@ export function retried(stored: RunWave, graph: Graph, whole: boolean): Again {
   const folds = new Set([...wave.cells.values()].map(({ partner }) => partner));
   const blocking = new Set(graph.nodes.flatMap((node) => states.get(node.id) === "failed" ? unmetPartial(node, states, new Set()) : []).filter((id) => folds.has(id)));
   // An answer that a dying step left can read `done`: that step has not failed.
-  const again = [...wave.records].flatMap(([id, { status }]) => blocking.has(id) || (status === "failed" && states.get(id) !== "done") ? [id] : []);
+  const failed = [...wave.records].flatMap(([id, { status }]) => blocking.has(id) || (status === "failed" && states.get(id) !== "done") ? [id] : []);
+  const behind = waitersOn(failed, graph.nodes);
+  // One that was skipped may have run before: `on_fail` catches what dies behind a failure that did not hold it back.
+  const again = [...failed, ...graph.nodes.flatMap(({ id }) => behind.has(id) && wave.records.get(id)?.status === "skipped" ? [id] : [])];
   const readers = waitersOn([...blocking], readingEdges(graph));
   const invalidated = [...wave.records].flatMap(([step, { status }]) => readers.has(step) && served(status) && !again.includes(step) ? [{ step, status }] : []);
   for (const node of graph.nodes) {
@@ -79,12 +86,6 @@ export function retried(stored: RunWave, graph: Graph, whole: boolean): Again {
     if (fanout.items_from !== undefined && again.includes(refNodeId(fanout.items_from, ids))) continue;
     const rows = new Map([...closedItems(record)].filter(([, row]) => served(itemStatus(row))));
     if (rows.size > 0) wave.rows.set(id, rows);
-  }
-  const behind = waitersOn(again, graph.nodes);
-  for (const { id } of graph.nodes) {
-    if (!behind.has(id) || wave.records.get(id)?.status !== "skipped") continue;
-    wave.records.delete(id);
-    again.push(id);
   }
   for (const [fan, cell] of [...wave.cells]) {
     if (!again.includes(cell.partner)) continue;
