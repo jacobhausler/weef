@@ -13,6 +13,7 @@ import { rowsIn, type Row } from "./support/left-adapter.ts";
 
 type Note = { readonly step: string; readonly why: string };
 const NEVER = "never";
+const DIES = join(import.meta.dirname, "support/die-at-commit.mjs");
 
 function leaving(t: TestContext, seats: Readonly<Record<string, object>>, env: Readonly<Record<string, string>> = {}) {
   const at = box(seats, { harnesses: { talker: { module: join(import.meta.dirname, "support/left-adapter.ts") } } });
@@ -29,6 +30,8 @@ function leaving(t: TestContext, seats: Readonly<Record<string, object>>, env: R
     asked: (): readonly (readonly string[])[] => existsSync(join(at.home, "ends.jsonl")) ? readFileSync(join(at.home, "ends.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line) as string[]) : [],
     notes: async (run: string, ...more: readonly string[]): Promise<readonly Note[]> => (await at.ok("status", run, ...more)).atWork ?? [],
     die: (run: string): void => { for (const pid of driversOf(run)) try { process.kill(pid, "SIGKILL"); } catch { /* It was over by then. */ } },
+    /** Until no agent of a run is at work. */
+    agents: (run: string) => until(() => look().allIn(join(at.home, "runs", run, "rounds")), (agents) => agents.length === 0),
     quiet: (run: string) => until(() => driversOf(run), (drivers) => drivers.length === 0),
   };
 }
@@ -110,17 +113,42 @@ test("a driver that dies as it has stored a kill leaves it to the next one, also
   await at.quiet(run);
   // The next driver stops in front of its second commit, which stores the kill. Nobody is there to start another one then.
   const held = join(at.home, "held");
-  void at.weefAs({ BUN_OPTIONS: `--preload ${join(import.meta.dirname, "support/die-at-commit.mjs")}`, WEEF_DIE_AT: "2", WEEF_DIE_AFTER: "1", WEEF_HELD: held }, "kill", run, "f");
+  void at.weefAs({ BUN_OPTIONS: `--preload ${DIES}`, WEEF_DIE_AT: "2", WEEF_DIE_AFTER: "1", WEEF_HELD: held }, "kill", run, "f");
   await until(() => existsSync(held), (is) => is);
   for (const { pid, args } of look().procs) if (args.includes("kill") && args.includes(run)) process.kill(pid, "SIGKILL");
   rmSync(held);
   await at.quiet(run);
   at.file("f.go", "");
-  await until(() => look().allIn(join(at.home, "runs", run, "rounds")), (agents) => agents.length === 0);
+  await at.agents(run);
   assert.equal(at.living().length, 4);
   assert.deepEqual((await at.ok("tick")).started, [run]);
   await at.weef("wait", run);
   assert.deepEqual([(await at.ok("status", run)).steps.f.state, at.living().length, await at.notes(run)], ["failed", 0, []]);
+});
+
+test("an agent whose end was never stored, and that ends by itself meanwhile, keeps what it left", async (t) => {
+  const at = leaving(t, { "a#0": { waitsFor: "a", says: { ok: true }, leaves: 1 } });
+  // The seventh commit of the driver stores that the agent has reached its limit, and it dies in front of that.
+  Object.assign(at.env, { BUN_OPTIONS: `--preload ${DIES}`, WEEF_DIE_AT: "7" });
+  const run = await at.start([agent("a", { timeout: 1 })]);
+  Object.assign(at.env, { BUN_OPTIONS: "" });
+  await until(async () => at.left().length === 1 && driversOf(run).length === 0, (is) => is);
+  assert.match((await at.notes(run))[0]?.why ?? "", /still being ended/u);
+  at.file("a.go", "");
+  await at.agents(run);
+  assert.equal((await at.ok("wait", run)).status, "done");
+  assert.deepEqual([at.living().length, await at.notes(run)], [1, []]);
+});
+
+test("a kill that is told together with the end of a round ends what its agent left", async (t) => {
+  const at = leaving(t, { "a#0": { waitsFor: "a", exit: 1, leaves: 1 } });
+  const run = await at.start([agent("a", { retry: { transient: 1, bounded: 0 } })]);
+  await at.has("a#0");
+  at.die(run);
+  at.file("a.go", "");
+  await at.agents(run);
+  assert.deepEqual((await at.ok("kill", run, "a")).ended, [{ step: "a" }]);
+  assert.deepEqual([at.living().length, await at.notes(run)], [0, []]);
 });
 
 test("a slow harness is asked for the agent at work first and then for the newest, and holds up no stop", async (t) => {
