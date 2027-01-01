@@ -76,15 +76,13 @@ type LaunchResult =
 
 const fail = (refusal: LaunchRefusal): LaunchResult => ({ ok: false, ...refusal });
 
-/** A key this harness refuses anyway stands before any value that a refusal would ask for; so does a `{run.KEY}`
- *  in the argv of a check that this launch never fills, and a profile or model that is wrong as this launch reads it. */
-const beforeAsking = (graph: MutableJsonObject, env: ValidateEnv, refusal: LaunchRefusal, every?: LaunchArgs["everyText"]): LaunchRefusal => {
-  const first = unservedKeys(graph, env) ?? unboundArgvRefs(graph, (step) => fillsAll(step, every)) ?? reworkRefusal(graph);
-  if (first !== null) return first;
-  // The graph as it stands, before any value is substituted: a profile or model refused here would be refused anyway.
+/** What no value of a launch can repair in the graph that was chosen, and is said before one is asked for: a profile or model that
+ *  is wrong as it is written, a `{run.KEY}` in a check that this launch never fills, and a key that this harness does not serve. */
+function beyondValues(graph: MutableJsonObject, env: ValidateEnv, every: LaunchArgs["everyText"]): LaunchRefusal | null {
   const routed = routeNodes(structuredClone(graph), env, (text) => firstRunKey(text) !== null);
-  return routed.ok ? refusal : graphInvalid(routed.errors);
-};
+  if (!routed.ok) return graphInvalid(routed.errors);
+  return unboundArgvRefs(graph, (step) => fillsAll(step, every)) ?? unservedKeys(graph, env) ?? reworkRefusal(graph);
+}
 
 /** What a launch may say. `name` overrides the graph's own; the two widths are refused when the graph
  *  already declares them; `runContext` is a map of bindings or a seed note. `everyText` fills a `{run.KEY}` also
@@ -180,6 +178,8 @@ export function materialize(input: unknown, args: LaunchArgs, env: ValidateEnv):
     stamped = seam.binding;
   }
   let concrete: MutableJsonObject = { ...structuredClone(judged.baked), name: named };
+  const hopeless = beyondValues(concrete, env, args.everyText);
+  if (hopeless !== null) return fail(hopeless);
   if (stamped === undefined) {
     const contract = obj(concrete["run_context"]) as MutableJsonObject | undefined;
     // Every text that is filled has a value, as the contract's own keys have, and one refusal names all that lack one.
@@ -188,16 +188,16 @@ export function materialize(input: unknown, args: LaunchArgs, env: ValidateEnv):
       const wanted = new Set([...filledKeys(concrete, args.everyText), ...arr(contract?.["required"]).filter(isStr)]);
       const missing = [...wanted].filter((key) => !Object.hasOwn(given, key)).sort();
       if (missing.length > 0) {
-        return fail(beforeAsking(concrete, env, {
+        return fail({
           errorType: "missing_run_context_keys",
           error: `run_context must bind non-empty string values for: ${missing.join(", ")}; refused before any write or spawn`,
           errors: some(missing.map((key) => ({ node: null, field: key, msg: `{run.${key}} has no value` }))),
-        }, args.everyText));
+        });
       }
     }
     if (contract !== undefined) {
       const filled = fillContract(contract, told);
-      if ("refusal" in filled) return fail(beforeAsking(concrete, env, filled.refusal, args.everyText));
+      if ("refusal" in filled) return fail(filled.refusal);
       binding = filled.binding === undefined ? undefined : { kind: "map", map: filled.binding };
     }
   }
@@ -205,7 +205,7 @@ export function materialize(input: unknown, args: LaunchArgs, env: ValidateEnv):
   if (args.everyText !== undefined) delete concrete["run_context"];
   if (binding !== undefined) {
     const bound = bindRunContext(concrete, binding, args);
-    if ("refusal" in bound) return fail(beforeAsking(concrete, env, bound.refusal, args.everyText));
+    if ("refusal" in bound) return fail(bound.refusal);
     concrete = bound.graph;
     if (args.everyText !== undefined) {
       // The rules hold for what the texts say now.
@@ -216,16 +216,15 @@ export function materialize(input: unknown, args: LaunchArgs, env: ValidateEnv):
   }
 
   // Filling is behind us whether or not a binding came: a bead_close ref still standing was given no value.
-  const closes = nodesOf(concrete).flatMap((n) => beadCloseErrors(n, (text) => env.serves?.bead_close === true && !isGuess(text)));
-  if (closes.length > 0) return fail(beforeAsking(concrete, env, graphInvalid(some(closes)), args.everyText));
+  const closes = nodesOf(concrete).flatMap((n) => beadCloseErrors(n, (text) => !isGuess(text)));
+  if (closes.length > 0) return fail(graphInvalid(some(closes)));
 
   // After filling, so a profile a run context names is judged by what it came out as.
   const routed = routeNodes(concrete, env, isGuess);
   if (!routed.ok) return fail(graphInvalid(routed.errors));
 
-  for (const refusal of [unboundArgvRefs(concrete, stillWaits), unservedKeys(concrete, env), reworkRefusal(concrete)]) {
-    if (refusal !== null) return fail(refusal);
-  }
+  const unbound = unboundArgvRefs(concrete, stillWaits);
+  if (unbound !== null) return fail(unbound);
 
   const strings = submitted.warnings.filter((row): row is string => typeof row === "string");
   const rows = judged.warnings.filter((row): row is GraphWarning => typeof row !== "string");
@@ -396,7 +395,7 @@ function resolveParams(graph: MutableJsonObject, told: RunContextTold | undefine
     }
   }
   if (violations.length > 0) {
-    return { refusal: chose ? beforeAsking(baked(settled), env, violationRefusal(violations), every) : violationRefusal(violations) };
+    return { refusal: (chose ? beyondValues(baked(settled), env, every) : null) ?? violationRefusal(violations) };
   }
 
   return { graph: concrete, baked: baked(kept), binding: eff };
