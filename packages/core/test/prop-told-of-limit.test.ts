@@ -1,6 +1,6 @@
 // Over generated deaths: the next prompt of an agent that is asked again names the kind of the end and its code, says how
 // much time it has when the prompt goes out, tells a new session its folder and how many files are in it, and always
-// carries the whole task; a round that did nothing gets the first prompt again.
+// carries the whole task, as does what a wait has stored of it; a round that did nothing gets the first prompt again.
 import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -50,6 +50,13 @@ function onlyPrompt(run: Run): Prompt {
   const prompts = want(run).prompts;
   assert.equal(prompts.length, 1, JSON.stringify(want(run).prompts));
   return prompts[0] as Prompt;
+}
+
+/** A weef from before this note sends the text that a wait has stored, and nothing beside it. */
+function hasTask(run: Run, first: Prompt, label: string): void {
+  const child = run.children["a#0" as never] as { readonly agent: { readonly waiting: string; readonly note?: string } } | undefined;
+  assert.ok(child?.agent.waiting === "backoff" && child.agent.note !== undefined, `${label}: a wait with a note: ${JSON.stringify(child)}`);
+  assert.ok(child.agent.note.endsWith(`\n\n${first.text}`), `${label}: a stored note without the task: ${child.agent.note}`);
 }
 
 const countText = (n: number): string => (n === 0 ? "no files" : `${String(n)} file${n === 1 ? "" : "s"}`);
@@ -108,6 +115,7 @@ test("a re-driven agent names the end, its time and where to go on, and carries 
       const running: Round = { state: "running", turns: [userTurn(first.text), callTurn, resultTurn] };
       const walled = next(start, { rounds: { [first.id]: running } }, at(wallMs));
       wake = want(walled).wakeAtMs ?? assert.fail(`${label}: the re-drive has no wait`);
+      hasTask(walled, first, label);
       keep(wake);
       secondRun = next(walled, { rounds: { [first.id]: running } }, at(wake));
     } else {
@@ -123,6 +131,7 @@ test("a re-driven agent names the end, its time and where to go on, and carries 
       wake = want(after).wakeAtMs ?? assert.fail(`${label}: the re-drive has no wait`);
       if (c.cause === "interrupted") secondRun = after;
       else {
+        hasTask(after, first, label);
         keep(wake);
         secondRun = next(after, { rounds: { [first.id]: died } }, at(wake));
       }

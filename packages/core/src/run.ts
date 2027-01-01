@@ -375,7 +375,7 @@ export function next(run: Run, seen: Seen, host: Host): Run {
   const ends: Record<string, ChildEnd> = {};
   const due: number[] = [];
   const wake = (key: string, child: Child, drain = run.wave.drain): ChildEnd | undefined => {
-    const woken = child.kind === "agent" ? agentNext(run, drain[nodeId(key.slice(0, key.lastIndexOf("#")))] !== undefined, key, child, seen, host) : child.kind === "gate" ? gateNext(key, child, seen, nowMs) : execNext(key, child, seen, host);
+    const woken = child.kind === "agent" ? agentNext(run, Object.hasOwn(drain, nodeId(key.slice(0, key.lastIndexOf("#")))), key, child, seen, host) : child.kind === "gate" ? gateNext(key, child, seen, nowMs) : execNext(key, child, seen, host);
     if ("end" in woken) return woken.end;
     children[key] = woken.child;
     if (woken.wakeAtMs !== undefined) due.push(woken.wakeAtMs);
@@ -390,7 +390,7 @@ export function next(run: Run, seen: Seen, host: Host): Run {
   const unstarted = new Set(Object.entries(run.children).flatMap(([key, child]) => startOf(child) === undefined ? [key] : []));
   const move = wakeRun(run.launch, run.wave, { ends, said: (key) => saidBy(run, seen, key), attempts: (key) => attemptsOf(run, key), unstarted }, { nowMs, files, unkept, runDir });
   // A drain window that opened in this wake stands already for what the agents of its step might be asked in it.
-  if (Object.keys(move.wave.drain).some((id) => !(id in run.wave.drain))) {
+  if (Object.keys(move.wave.drain).some((id) => !Object.hasOwn(run.wave.drain, id))) {
     for (const [key, child] of Object.entries(run.children)) if (key in children) wake(key, child, move.wave.drain);
   }
   const life = run.revision === undefined ? {} : { revision: run.revision };

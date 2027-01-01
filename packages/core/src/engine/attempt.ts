@@ -147,7 +147,7 @@ function ended(cp: AttemptCheckpoint, { turns, death }: Omit<RoundEnd, "endedAtM
     // A round that had done nothing yet is asked the task again; one that worked is told that it was cut off.
     const end = endedPhrase(death, turns, ctx);
     return ask({ ...cp, attempts: cp.attempts + 1, resumed: cp.resumed + 1 },
-      promptOf(noteOf(end), ctx, cp.deadlineMs - ctx.nowMs), ctx);
+      promptOf(end === undefined ? undefined : noteOf(end, launch), ctx, cp.deadlineMs - ctx.nowMs), ctx);
   }
   // The transient rung: a transient-class death the provider never billed, under the transientRetries cap.
   if (retryable && cp.transientRetries < launch.transientRetries && !reachedProvider(turns)) {
@@ -167,8 +167,9 @@ function whyOf(death: ChildDeath): { readonly why: string } {
   return { why: settleChild({ death }).error ?? "" };
 }
 
-/** What a wait stores of its note: the end alone, since the rest is known when the prompt goes out. */
-const noteOf = (end: string | undefined): string | undefined => end === undefined ? undefined : redrivePrompt({ end });
+/** What a wait stores of its note: the end and the task. The rest is known when the prompt goes out, and a weef from before this
+ *  note sends the stored text as it is. */
+const noteOf = (end: string, { prompt }: AgentLaunch): string => `${redrivePrompt({ end })}\n\n${prompt}`;
 
 /** What goes out now for a note that was stored, with `leftMs` of its wall ahead. */
 function promptOf(note: string | undefined, ctx: AttemptCtx, leftMs: number): string {
@@ -199,8 +200,8 @@ function noteFor(end: string, { launch, files, resumes: goesOn, draining }: Atte
 
 /** A wait under the wall that stands: its `why` for status, and the end the prompt it leads to will name. */
 function waitOf(death: ChildDeath, turns: readonly Turn[], ctx: AttemptCtx): { readonly why: string; readonly note?: string } {
-  const note = noteOf(endedPhrase(death, turns, ctx));
-  return { ...whyOf(death), ...(note === undefined ? {} : { note }) };
+  const end = endedPhrase(death, turns, ctx);
+  return { ...whyOf(death), ...(end === undefined ? {} : { note: noteOf(end, ctx.launch) }) };
 }
 
 /** An agent whose login is at its limit has asked nothing, so where it would fail it waits for the end of the limit instead, as often
@@ -264,7 +265,7 @@ function boundedRedrive(
     boundedRetries: spent,
     ...whyOf(death),
     // A wall that falls in a wait cut no work: the note of that wait names the end that did.
-    note: (cp.waiting === "backoff" ? cp.note : undefined) ?? redrivePrompt({ end: endPhrase(death) }),
+    note: (cp.waiting === "backoff" ? cp.note : undefined) ?? noteOf(endPhrase(death), ctx.launch),
   });
 }
 

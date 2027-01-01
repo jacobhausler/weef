@@ -180,7 +180,7 @@ async function driven(harness: Harness, opened: () => Run, commands: Commands): 
     const { unkept } = harness;
     run = tell(run, told.splice(0), { rounds: seen, probes }, {
       nowMs, draw: Math.random, files, ...(seats === undefined ? {} : { seats }), ...(unkept === undefined ? {} : { unkept }),
-      ...(harness.resumes === undefined ? {} : { resumes: harness.resumes }),
+      ...(harness.resumes === undefined ? {} : { resumes: harness.resumes.bind(harness) }),
     });
     await harness.save(run);
   }

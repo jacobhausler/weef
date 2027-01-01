@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import type { JsonObject } from "../src/grammar/types.ts";
-import { hostEnv, next, open, want, type Host, type Prompt, type Round, type Run, type Turn } from "../src/index.ts";
+import { drive, hostEnv, next, open, spoke, want, type Harness, type Host, type Prompt, type Round, type RoundEnd, type Run, type Running, type Turn } from "../src/index.ts";
 
 const GOAL = "Write 1 2 3 to out.txt, calling a tool for each number.";
 
@@ -292,15 +292,15 @@ test("a note says no time while a quorum window of its step is open", () => {
   assert.ok(prompt.text.endsWith(`\n\n${b.text}`), prompt.text);
 });
 
-test("a note of another step says its time while a quorum window is open", () => {
+for (const other of ["side", "constructor"]) test(`a note of the step ${other} says its time while a quorum window of another is open`, () => {
   const { run: start, at } = opened({
     nodes: [
       { id: "fan", type: "agent", goal: "do {item}", timeout: 60, fanout: { items: ["a", "b"], quorum: 1, quorum_drain_s: 15 } },
-      { id: "side", type: "agent", goal: GOAL, timeout: 60 },
+      { id: other, type: "agent", goal: GOAL, timeout: 60 },
     ],
   });
   const asked = want(start).prompts;
-  const [a, b, side] = ["fan#0", "fan#1", "side#0"].map((key) => asked.find((one) => one.id.startsWith(key)) ?? assert.fail(`no prompt for ${key}`)) as [Prompt, Prompt, Prompt];
+  const [a, b, side] = ["fan#0", "fan#1", `${other}#0`].map((key) => asked.find((one) => one.id.startsWith(key)) ?? assert.fail(`no prompt for ${key}`)) as [Prompt, Prompt, Prompt];
   const answered: Turn = { role: "assistant", parts: [{ kind: "text", text: "```json\n{\"n\": 1}\n```" }], answered: true, inputTokens: 10 };
   const aDone: Round = { state: "ended", endedAtMs: 1000, turns: [userTurn(a.text), answered] };
   const bRunning: Round = { state: "running", turns: [userTurn(b.text), openCall] };
@@ -309,23 +309,23 @@ test("a note of another step says its time while a quorum window is open", () =>
   assert.ok(window.wave.drain["fan" as never] !== undefined, "the window is open");
   const sideDied: Round = { state: "ended", endedAtMs: 2000, turns: [userTurn(side.text), callTurn], death: { kind: "interrupted", detail: "killed" } };
   const after = next(window, { rounds: { [a.id]: aDone, [b.id]: bRunning, [side.id]: sideDied } }, at(2000));
-  const prompt = want(after).prompts.find((one) => one.id.startsWith("side#0") && one.id !== side.id) ?? assert.fail("side is not asked again");
+  const prompt = want(after).prompts.find((one) => one.id.startsWith(`${other}#0`) && one.id !== side.id) ?? assert.fail("side is not asked again");
   assert.ok(prompt.text.startsWith("The last round ended early: interrupted. You have 58s left. Do not start over"), prompt.text);
 });
 
-test("the note says no time when the window opens in the wake that hears the answer", () => {
+for (const id of ["fan", "constructor"]) test(`a note of the step ${id} says no time when its window opens in the wake that hears the answer`, () => {
   const { run: start, at } = opened({
-    nodes: [{ id: "fan", type: "agent", goal: "do {item}", timeout: 60, fanout: { items: ["a", "b"], quorum: 1, quorum_drain_s: 8 } }],
+    nodes: [{ id, type: "agent", goal: "do {item}", timeout: 60, fanout: { items: ["a", "b"], quorum: 1, quorum_drain_s: 8 } }],
   });
   const asked = want(start).prompts;
-  const a = asked.find((one) => one.id.startsWith("fan#0")) ?? assert.fail("no prompt for a");
-  const b = asked.find((one) => one.id.startsWith("fan#1")) ?? assert.fail("no prompt for b");
+  const a = asked.find((one) => one.id.startsWith(`${id}#0`)) ?? assert.fail("no prompt for a");
+  const b = asked.find((one) => one.id.startsWith(`${id}#1`)) ?? assert.fail("no prompt for b");
   const answered: Turn = { role: "assistant", parts: [{ kind: "text", text: "```json\n{\"n\": 1}\n```" }], answered: true, inputTokens: 10 };
   const aDone: Round = { state: "ended", endedAtMs: 1000, turns: [userTurn(a.text), answered] };
   // One wake hears both: the answer that meets the quorum, and the end of b's round. b's note is asked with no window yet open.
   const bDied: Round = { state: "ended", endedAtMs: 1000, turns: [userTurn(b.text), callTurn], death: { kind: "interrupted", detail: "killed" } };
   const after = next(start, { rounds: { [a.id]: aDone, [b.id]: bDied } }, at(1000));
-  assert.ok(after.wave.drain["fan" as never] !== undefined, "the window is open");
+  assert.ok(Object.hasOwn(after.wave.drain, id), "the window is open");
   const prompt = onlyPrompt(after);
   assert.ok(prompt.text.startsWith("The last round ended early: interrupted. Do not start over"), prompt.text);
   assert.doesNotMatch(prompt.text, /You have/u);
@@ -389,6 +389,8 @@ test("the note stays until a round has had a reply, and names the end that cut t
     const after = next(secondRun, { rounds: { [second.id]: died } }, at(wake1 + 100));
     const wake2 = want(after).wakeAtMs ?? assert.fail("the retry has a wait");
     assert.deepEqual(want(after).prompts, []);
+    const { agent } = after.children["a#0" as never] as { readonly agent: { readonly note?: string } };
+    assert.ok(agent.note?.endsWith(`\n\n${first.text}`), `a weef from before the note sends what is stored, so the task is in it: ${agent.note}`);
     keep(wake2);
     const third = onlyPrompt(next(after, { rounds: { [second.id]: died } }, at(wake2)));
     assert.ok(third.text.startsWith("The last round ended early: timeout after 40s. You have 37s left. "), third.text);
@@ -434,4 +436,27 @@ test("the time that an agent waited for a seat is not taken from what the note s
   const seatless = next(waiting, seen, at(due, []));
   const second = onlyPrompt(next(seatless, seen, at(due + 30_000, ["a#0"])));
   assert.ok(second.text.includes("You have 57s left."), second.text);
+});
+
+test("a harness may be a class: its `resumes` is asked with the object behind it", async () => {
+  const prompts: Prompt[] = [];
+  class Told implements Harness {
+    readonly #asked = new Set<string>();
+    load(): undefined { return undefined; }
+    save(): void { /* nobody reads it again */ }
+    probe(): { readonly lastExit: number; readonly stdoutTail: string; readonly stderrTail: string } { return { lastExit: 0, stdoutTail: "", stderrTail: "" }; }
+    resumes(key: string): boolean { return this.#asked.has(key); }
+    send(prompt: Prompt): Running {
+      this.#asked.add(prompt.key);
+      prompts.push(prompt);
+      const end: RoundEnd = prompts.length === 1
+        ? { turns: [userTurn(prompt.text), callTurn], endedAtMs: Date.now(), death: { kind: "interrupted", detail: "killed" } }
+        : { turns: spoke("```json\n{\"n\": 1}\n```"), endedAtMs: Date.now() };
+      return { said: () => [], end: () => {}, ended: Promise.resolve(end) };
+    }
+  }
+  const { run } = opened({ nodes: [{ id: "a", type: "agent", goal: GOAL, timeout: 60 }], result: "a" });
+  const over = await drive(new Told(), () => run);
+  assert.equal(over.result?.verdict, "done");
+  assert.match(prompts[1]?.text ?? "", /^The last round ended early: interrupted\. You have \d+s (?:left|again)\. Do not start over/u);
 });
