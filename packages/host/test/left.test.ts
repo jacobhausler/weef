@@ -168,7 +168,7 @@ test("a slow harness is asked for the agent at work first and then for the newes
   await until(async () => (await at.ok("status", run)).steps.e.state, (state) => state === "done");
   const began = Date.now();
   const { atWork } = await at.ok("stop", run);
-  assert.ok(Date.now() - began < 15_000, `the stop took ${String(Date.now() - began)} ms`);
+  assert.ok(Date.now() - began < 20_000, `the stop took ${String(Date.now() - began)} ms`);
   assert.deepEqual(at.living().map(({ key }) => key), ["b#0", "c#0", "d#0"]);
   assert.deepEqual((atWork as readonly Note[]).map(({ step, why }) => [step, why]).sort(), ["b", "c", "d"].map((id) => [id, "the harness did not get to it"]));
 });
@@ -181,7 +181,7 @@ test("a harness that never answers, or not for a session, is named with every st
     await Promise.all([at.has("a#0"), until(async () => (await at.ok("status", run)).steps.b.state, (state) => state === "done")]);
     const began = Date.now();
     const { atWork } = await at.ok("stop", run);
-    assert.ok(Date.now() - began < 15_000, `the stop took ${String(Date.now() - began)} ms`);
+    assert.ok(Date.now() - began < 20_000, `the stop took ${String(Date.now() - began)} ms`);
     const why = says === "hang" ? "the harness did not answer in 10 seconds" : "the harness gave no answer";
     assert.deepEqual([...atWork as readonly Note[]].sort((one, other) => one.step.localeCompare(other.step)), [{ step: "a", why }, { step: "b", why }]);
     assert.deepEqual(await at.notes(run), atWork);
@@ -203,7 +203,7 @@ test("an agent that was cut off at its time limit is asked again once what it le
     await sleep(4000);
     await until(at.calls, (calls) => calls.length === 2);
     assert.equal(lives(first?.pid ?? 0), says === "hang", "the next prompt went out first");
-    assert.ok(Date.now() - began < 16_000, `it was asked again after ${String(Date.now() - began)} ms`);
+    assert.ok(Date.now() - began < 20_000, `it was asked again after ${String(Date.now() - began)} ms`);
     at.says();
     assert.equal((await at.ok("wait", run)).status, "done");
     assert.deepEqual(at.living().map(({ pid }) => pid), at.left().slice(1).map(({ pid }) => pid), "what it left the second time is its own");

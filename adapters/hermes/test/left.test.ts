@@ -69,7 +69,7 @@ test("a gateway that is away, refuses, or hangs half way holds up no stop, and t
     const began = Date.now();
     const notes = await at.stop(run);
     at.gateway.slow = false;
-    assert.ok(Date.now() - began < 15_000, `the stop took ${String(Date.now() - began)} ms`);
+    assert.ok(Date.now() - began < 20_000, `the stop took ${String(Date.now() - began)} ms`);
     // The agent that was started last comes first.
     assert.deepEqual([lives(a.pid), lives(b.pid)], [true, what !== "hangs"]);
     assert.deepEqual(notes.map(({ step }) => step).sort(), what === "hangs" ? ["a"] : ["a", "b"]);

@@ -142,7 +142,7 @@ export function enderOf(dir: string, adapter: Adapter, home: string | undefined)
       // Nobody drives a run that is over or held, so what could not be ended is tried once more.
       if (marked.length > 0 || ((now.result !== undefined || now.held) && owes(dir))) start();
     },
-    /** Comes before weef ends the program of a round. At its turn limit that is before the run is stored without it. */
+    /** Comes before weef ends the program of a round, which has its mark by then, but for one that the host ends at its turn limit. */
     ending: (id: string): void => {
       writeFileSync(at(id, CUT), "");
       if (existsSync(at(id, LEFT))) return;
