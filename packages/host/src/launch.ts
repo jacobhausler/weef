@@ -5,10 +5,10 @@ import * as Effect from "effect/Effect";
 import * as Result from "effect/Result";
 import { agentLaunchOf, hostEnv, localFiles, open, toGraph, view, type Opening, type Run, want } from "@weefco/weef-core";
 import type { Adapter, Judging } from "./adapter.ts";
-import { allowedIn } from "./approval.ts";
+import { allowedIn, type Yes } from "./approval.ts";
 import { capOf, readConfig } from "./config.ts";
 import { RUN_ENV, SEAT_ENV, startDriver } from "./driver.ts";
-import { harnessOf, homeNow } from "./harnesses.ts";
+import { harnessOf, homeNow, wayTo } from "./harnesses.ts";
 import type { Inner } from "./include.ts";
 import { isObject, type Json } from "./json.ts";
 import { takeLane } from "./lanes.ts";
@@ -35,8 +35,8 @@ export type Launch = {
   readonly team?: string | undefined;
   /** The session that is told of the run. */
   readonly owner?: string | undefined;
-  /** The ids of the commands that somebody has allowed it. */
-  readonly approve?: readonly string[] | undefined;
+  /** The commands that somebody has allowed it. */
+  readonly approve?: Yes | undefined;
 };
 
 type No = Extract<ReturnType<typeof open>, { readonly refused: unknown }>["refused"];
@@ -241,9 +241,11 @@ export const started = (source: Source, launch: Launch): Effect.Effect<Started, 
   const { run, harness, home, warnings } = yield* startable(source, launch, dir);
   const allowed = yield* Effect.fromResult(allowedIn(run.launch.graph, launch.approve));
   const lender = process.env[SEAT_ENV];
+  const way = owner === undefined ? undefined : yield* wayTo(owner);
+  const chat = way?.talk.chatOf?.(way.to);
   const known = isObject(source.graph) ? valuesIn(source.graph, values) : {};
   const about: About = {
-    harness, depth, createdAtMs: nowMs, ...(parent === undefined ? {} : { parent }), ...(home === undefined ? {} : { home }), ...(owner === undefined ? {} : { owner }), ...(laneKey === undefined ? {} : { laneKey }), ...(launch.name === undefined ? {} : { name: launch.name }), ...(team === undefined ? {} : { team }), ...(lender ? { lender } : {}),
+    harness, depth, createdAtMs: nowMs, ...(parent === undefined ? {} : { parent }), ...(home === undefined ? {} : { home }), ...(owner === undefined ? {} : { owner }), ...(chat === undefined ? {} : { chat }), ...(laneKey === undefined ? {} : { laneKey }), ...(launch.name === undefined ? {} : { name: launch.name }), ...(team === undefined ? {} : { team }), ...(lender ? { lender } : {}),
     ...(source.from === undefined ? {} : { from: source.from }), ...(source.includes.length === 0 ? {} : { includes: source.includes }), ...(Object.keys(known).length === 0 ? {} : { values: known }), ...(typeof values === "string" ? { seed: values } : {}),
   };
   const store = Effect.try({
