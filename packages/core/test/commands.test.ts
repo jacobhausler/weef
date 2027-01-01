@@ -552,6 +552,31 @@ test("a retry that asks a consolidate step for lost answers names what read its 
   assert.match(world.sent.at(-1)?.text ?? "", /redo 2/u, "an answer to an item of the old list stands for one of the new");
 });
 
+test("a retry names under `invalidated` only the steps that read something of the earlier result of a consolidate step", () => {
+  const behind = (id: string, more: JsonObject = {}): JsonObject => agent(id, { after: ["fold"], order_only: ["fold"], ...more });
+  const reads = [
+    agent("report", { after: ["fold"], after_partial: true }), behind("named", { inputs: ["fold.missing"] }), behind("asked", { when: "out.fold.consolidated == 1" }), behind("needs", { requires: { fold: ["missing"] } }),
+    behind("list", { fanout: { goal: "redo {item}", items_from: "fold.missing" } }), { id: "joined", type: "join", after: ["fold"], order_only: ["fold"], keys: { of: "fold.consolidated" } },
+    { id: "gate", type: "gate", question: "go on?", after: ["fold"], after_partial: true }, agent("afterAll", { after: ["said"] }),
+  ];
+  const none = [
+    behind("waits"), agent("afterWaits", { after: ["waits"] }), { id: "other", type: "join", after: ["fold", "side"], after_partial: true, keys: { of: "side.ok" } }, agent("afterOther", { after: ["other"] }),
+  ];
+  const world = new World({ name: "fold", nodes: [
+    { id: "fan", type: "agent", goal: "do {item}", fanout: { goal: "do {item}", items: ["p", "q"], quorum_mode: "all" } },
+    agent("fold", { after: ["fan"], consolidate: { from: "fan", batch: 1 } }), agent("side"), ...none, ...reads,
+    // It hands on nothing of its own, but the answer of the gate before it goes through it.
+    { id: "said", type: "echo", after: ["gate"], output: "said" }, agent("next", { after: ["fold"] }),
+  ], result: "next" });
+  world.end("fan#0").end("fan#1").end("fold#1").end("fold#2", "dies");
+  world.tell({ do: "answer", gate: "gate", value: "yes" });
+  for (let key = world.atWork[0]; key !== undefined; key = world.atWork[0]) world.end(key);
+  assert.deepEqual(world.view.steps.filter(({ state }) => state === "failed").map(({ id }) => id), ["next"]);
+  const receipt = world.tell({ do: "retry" });
+  assert.ok("again" in receipt);
+  assert.deepEqual(receipt.invalidated?.map(({ step }) => String(step)).sort(), reads.map(({ id }) => String(id)).sort());
+});
+
 test("a retry of a consolidate step whose inputs could not be read asks its batches with them", () => {
   const world = new World({ name: "fold", nodes: [
     { id: "fan", type: "agent", goal: "do {item}", fanout: { goal: "do {item}", items: ["p", "q"] } },

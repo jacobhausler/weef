@@ -9,6 +9,7 @@ import type { Cell } from "./fan-cell.ts";
 import { settleChild } from "./children.ts";
 import { closedItems, itemStatus } from "./fanout.ts";
 import { defHash, wireStamps } from "./fingerprint.ts";
+import { readingEdges } from "./inputs.ts";
 import { readView } from "./plan.ts";
 import { unmetPartial } from "./release.ts";
 import { idsOf, refNodeId } from "./resolve.ts";
@@ -47,8 +48,8 @@ type Again = {
   readonly wave: RunWave;
   /** The steps that had left something, or were at work, and start over. */
   readonly again: readonly NodeId[];
-  /** The finished steps behind a result that is made anew. An amendment starts them again; a retry leaves them as they are, of
-   *  the result that was. */
+  /** Of an amendment the finished steps behind a result that is made anew, which start again; of a retry those that read
+   *  something of the earlier result, which stay as they are. */
   readonly invalidated: readonly { readonly step: NodeId; readonly status: string }[];
 };
 
@@ -63,7 +64,7 @@ export function retried(stored: RunWave, graph: Graph, whole: boolean): Again {
   const blocking = new Set(graph.nodes.flatMap((node) => states.get(node.id) === "failed" ? unmetPartial(node, states, new Set()) : []).filter((id) => folds.has(id)));
   // An answer that a dying step left can read `done`: that step has not failed.
   const again = [...wave.records].flatMap(([id, { status }]) => blocking.has(id) || (status === "failed" && states.get(id) !== "done") ? [id] : []);
-  const readers = waitersOn([...blocking], graph.nodes);
+  const readers = waitersOn([...blocking], readingEdges(graph));
   const invalidated = [...wave.records].flatMap(([step, { status }]) => readers.has(step) && served(status) && !again.includes(step) ? [{ step, status }] : []);
   for (const node of graph.nodes) {
     const { id } = node;

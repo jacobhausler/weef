@@ -2,6 +2,7 @@
 // ancestor gate answers flow over data edges.
 import { fansOf, idsOf, MISSING, refNodeId, resolveRef } from "./resolve.ts";
 import { orderOnlyOf } from "./release.ts";
+import { whenRefs } from "../grammar/when.ts";
 import { documentOrderJson, isJsonObject, pyRepr } from "../json.ts";
 import type { Graph, JsonValue, Node, NodeId, Ref } from "../grammar/types.ts";
 import type { NodeRecord } from "./state.ts";
@@ -85,8 +86,8 @@ function byIdOf(graph: Graph): ReadonlyMap<NodeId, Node> {
   return byId;
 }
 
-function dataAncestors(env: InputsEnv, node: Node): Node[] {
-  const byId = byIdOf(env.graph);
+function dataAncestors(graph: Graph, node: Node): Node[] {
+  const byId = byIdOf(graph);
   const seen = new Set<NodeId>();
   const ancestors: Node[] = [];
   const selfOrder = new Set(orderOnlyOf(node));
@@ -103,6 +104,21 @@ function dataAncestors(env: InputsEnv, node: Node): Node[] {
     ancestors.push(each);
   }
   return ancestors.sort((a, b) => (a.id < b.id ? -1 : 1));
+}
+
+/** Each step behind those alone whose answer it was given or has read: not behind one that it only waited for, and a join only
+ *  behind what its keys name. */
+export function readingEdges(graph: Graph): readonly { readonly id: NodeId; readonly after: readonly NodeId[] }[] {
+  const ids = idsOf(graph.nodes);
+  return graph.nodes.map((node) => {
+    const refs: Ref[] = node.type === "join" ? Object.values(node.keys) : [];
+    if (node.type === "agent") refs.push(...(node.inputs ?? []), ...(node.fanout?.items_from === undefined ? [] : [node.fanout.items_from]));
+    if ("when" in node && node.when !== undefined) refs.push(...whenRefs(node.when).map(({ head, path }) => [head, ...path].join(".") as Ref));
+    if ("requires" in node) refs.push(...Object.keys(node.requires ?? {}) as Ref[]);
+    const given = node.type === "join" || node.type === "echo" ? [] : (node.after ?? []).filter((id) => !orderOnlyOf(node).includes(id));
+    const gates = node.type === "agent" ? dataAncestors(graph, node).filter(({ type }) => type === "gate").map(({ id }) => id) : [];
+    return { id: node.id, after: [...given, ...gates, ...refs.map((ref) => refNodeId(ref, ids))] };
+  });
 }
 
 export function buildInputs(node: Node, env: InputsEnv): Inputs {
@@ -125,7 +141,7 @@ export function buildInputs(node: Node, env: InputsEnv): Inputs {
     }
     injected.add(parent);
   }
-  for (const each of dataAncestors(env, node)) {
+  for (const each of dataAncestors(env.graph, node)) {
     const output = env.outputs.get(each.id);
     if (each.type !== "gate" || injected.has(each.id) || output === undefined) continue;
     if (!isJsonObject(output) || !Object.hasOwn(output, "answer")) continue;
