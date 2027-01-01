@@ -1,11 +1,19 @@
 // The adapter of the stand-in, for tests of the host.
+import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { linesOf, type Adapter, type Turn } from "../../src/adapter.ts";
+import { linesOf, type Adapter, type Placed, type Turn } from "../../src/adapter.ts";
 
 export default {
   name: "standin",
   keepsMaxTurns: false,
-  session: { env: "STANDIN_SESSION", meta: "standinSession" },
+  session: {
+    env: "STANDIN_SESSION", meta: "standinSession",
+    // A test that plays a harness which starts the commands of an agent elsewhere writes down what that harness knows of each session.
+    worksFor: ({ id }) => {
+      const books = `${String(process.env["WEEF_STANDIN"])}.sessions`;
+      return existsSync(books) ? (JSON.parse(readFileSync(books, "utf8")) as Readonly<Record<string, readonly Placed[]>>)[id] ?? [] : [];
+    },
+  },
   refuse: ({ readOnly }) => readOnly === true ? "the stand-in cannot keep an agent to reading (read_only)" : undefined,
   start: ({ agent, session, args }) => ({ argv: [process.execPath, join(import.meta.dirname, "standin.mjs"), agent.key, ...(session === undefined ? [] : [session]), ...args] }),
   skips: (line) => line.startsWith('{"type":"noise"'),

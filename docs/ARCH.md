@@ -257,6 +257,7 @@ An adapter says how its program is started and what its output means. What only 
 | how an agent is started, found again, counted and ended | `rounds.ts` |
 | what a run is on disk | `store.ts`, `places.ts` |
 | which commands may run, and what they get | `approval.ts`, `exec.ts` |
+| who asks: an agent, a command or a check of a run, or somebody else | `asker.ts` |
 | who hears of what, and when | `news.ts`, and `tell.ts` for a session that can be spoken to |
 | how a text gets to an agent | `steer.ts` |
 | one graph for each of many items | `dispatch.ts` |
@@ -273,6 +274,7 @@ An adapter says how its program is started and what its output means. What only 
 | What a command left in the background lives on, and a command at work does not | `cli.test.ts`, `exec.test.ts` |
 | The command of an `exec` step and the check of a gate run only when somebody allowed exactly that one | `exec.test.ts`, `cli.test.ts`, `mcp.test.ts` |
 | A check gets the variables that the yes to it names, and a later yes takes none away | `approve-env.test.ts` |
+| A command of an agent at work is known as one by every door that is closed to agents, also where its harness runs it without the variables of weef, and nobody else's is | `asker.test.ts`, `own-run.test.ts`, `adapters/hermes/test/asks.test.ts` |
 | A run is over when nothing of it is at work | `host.system.ts`: `a-stopped-run-is-quiet`, `cli.test.ts` |
 | Never more agents at work than there are seats, and nobody waits for ever | `seats.tear.ts`, `seats.test.ts` |
 | What a step asks of its harness is done or refused | `laws.ts`, on each adapter |

@@ -11,10 +11,10 @@ const seats = JSON.parse(readFileSync(file, "utf8"));
 const seat = seats[key] ?? seats["*"];
 const session = earlier ?? randomUUID();
 const prompt = readFileSync(0, "utf8");
-appendFileSync(`${file}.log`, `${JSON.stringify({ key, session, resumed: earlier !== undefined, pid: process.pid, prompt, run: process.env.WEEF_RUN, cwd: process.cwd(), hidden: process.env.STANDIN_SESSION })}\n`);
 const say = (line) => process.stdout.write(`${JSON.stringify(line)}\n`);
 
 say({ type: "session", id: session });
+appendFileSync(`${file}.log`, `${JSON.stringify({ key, session, resumed: earlier !== undefined, pid: process.pid, prompt, run: process.env.WEEF_RUN, cwd: process.cwd(), hidden: process.env.STANDIN_SESSION })}\n`);
 for (const [path, text] of Object.entries(seat.writes ?? {})) {
   // The run dir is two levels above the work dir.
   const at = resolve("../..", path);

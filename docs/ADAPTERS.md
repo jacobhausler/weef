@@ -95,6 +95,10 @@ A harness may take the first word of a prompt for a command of its own, and answ
 
 At a limit, a `stop` or a `kill`, the process tree of the program is ended across process groups: every process that descends from it is stopped first, then its group is killed. There is no SIGTERM before it, so nothing can be cleaned up or printed. When a program ends by itself, what it left in the background lives on as well.
 
+## Who an agent is when it calls weef
+
+An agent may call weef, and weef knows it by `WEEF_RUN` and `WEEF_SEAT`, which its program gets and hands down to its commands. A harness that runs the commands of a session elsewhere, in a server of its own, loses them. Without them an agent could answer a question of its own run that is meant for a person, and a run that it starts would not count as one inside another. Such a harness gives `session.worksFor`: for the id that a command finds in `session.env`, that session and those whose work it does, each with the folder that the harness has for it. The folder of an agent is inside its run, so it tells weef which run to look at. Name only a session whose work it really does, as a sub-agent does. Whoever branches the session of an agent does not work for it, and would be held back as the agent is.
+
 ## What a step asks for
 
 - **`readOnly` and `singleCall` are promises.** The harness has to keep the tools away, those of the owner's MCP servers too. Asking the agent in words is not enough. On Codex a `read_only` step runs with `--ignore-user-config`, so it ignores `~/.codex/config.toml` entirely: keep credentials in the environment.
