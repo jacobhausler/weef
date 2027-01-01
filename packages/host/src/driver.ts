@@ -8,20 +8,20 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Result from "effect/Result";
 import * as Schedule from "effect/Schedule";
-import { drive, view, want, type Command, type Harness, type ProbeResult, type Prompt, type Receipt, type Run, type Want } from "@weefco/weef-core";
+import { drive, view, type Command, type Harness, type ProbeResult, type Prompt, type Receipt, type Run, type Want } from "@weefco/weef-core";
 import { idIn } from "./approval.ts";
 import { NO_FOLDER_FILES } from "./adapter.ts";
 import { capOf, readConfig } from "./config.ts";
 import { endLeft, runCheck, runCommand } from "./exec.ts";
 import { harnessOf, sessionVariables } from "./harnesses.ts";
 import { isObject } from "./json.ts";
-import { leftNotes, sweep, unanswered } from "./left.ts";
+import { enderOf, owes } from "./left.ts";
 import { inRun, runDirOf, runIds, weefHome } from "./places.ts";
 import { Refused } from "./refused.ts";
-import { agentOf, endAll, markLeft, roundsIn } from "./rounds.ts";
+import { agentOf, endAll, roundsIn, stepOf } from "./rounds.ts";
 import { dirOf, newestRuns } from "./runs.ts";
 import { seatOf, seatsOf } from "./seats.ts";
-import { stepOf, withTexts } from "./steer.ts";
+import { withTexts } from "./steer.ts";
 import { isDriven, openStore, takeDuty, type Store } from "./store.ts";
 import { tellerOf } from "./tell.ts";
 
@@ -38,7 +38,7 @@ export const RUN_ENV = "WEEF_RUN";
 export const SEAT_ENV = "WEEF_SEAT";
 
 /** What `drive` is given for a run: its store, harness, checks, commands and seats; this process is set for that run from then on. */
-export const harnessFor = (id: string, dir: string, store: Store): Effect.Effect<Harness & { readonly isSweeping: () => boolean }, Refused> => Effect.gen(function* () {
+export const harnessFor = (id: string, dir: string, store: Store): Effect.Effect<Harness & { readonly through: (isCalled: () => boolean) => Effect.Effect<void> }, Refused> => Effect.gen(function* () {
   const { adapter, args } = yield* harnessOf(store.about.harness);
   // Nothing that is started for the run is to take itself for the session that started this process.
   for (const name of yield* sessionVariables) delete process.env[name];
@@ -54,17 +54,8 @@ export const harnessFor = (id: string, dir: string, store: Store): Effect.Effect
   Object.assign(process.env, vars);
   // A command or a check is of this run, and is lent no seat of whoever started it.
   delete process.env[SEAT_ENV];
-  /** Sweeps go on beside other work, one pass at a time: a stop marks many rounds at once and they share one connection per home. */
-  let sweeps: Promise<void> | undefined;
-  let again = false;
-  const startSweep = (): void => {
-    if (adapter.talk?.endLeft === undefined) return;
-    if (sweeps !== undefined) { again = true; return; }
-    sweeps = new Promise<void>((yes) => { setTimeout(() => { void (async () => {
-      do { again = false; await sweep(dir, adapter, home); } while (again);
-    })().finally(() => { sweeps = undefined; yes(); }); }, 0); });
-  };
-  const rounds = roundsIn(root, adapter, args, ({ key }) => ({ ...process.env, [SEAT_ENV]: seatOf(dir, key) }), home, startSweep);
+  const ender = enderOf(dir, adapter, home);
+  const rounds = roundsIn(root, adapter, args, ({ key }) => ({ ...process.env, [SEAT_ENV]: seatOf(dir, key) }), home, ender?.ending);
   /** The stored run as it is now; a document core refuses is a refusal of this run, not a fault of the driver. */
   const loadRun = (): Run | undefined => {
     const loaded = store.load();
@@ -86,36 +77,15 @@ export const harnessFor = (id: string, dir: string, store: Store): Effect.Effect
     const command = run === undefined ? undefined : idIn(run.launch.graph, step);
     return command !== undefined && store.isAllowed(command);
   };
-  /** The agents that leave no round to end when weef ends them: those that wait to be asked again, and of a stopped run its exit handler. */
-  const watchedIn = (run: Run): readonly string[] => { const { prompts, waiting } = want(run); return [...(run.wave.stopped === true ? prompts : []), ...waiting].map(({ key }) => key); };
-  let waited: readonly string[] = [];
-  let stopped = false;
-  /** Saves the run, first marking the rounds of what weef ended without ending a round: an agent that waited to be asked again and
-   *  is gone, every one of a stopped run at the stop, and those of its exit handler once that is through. */
-  const save = (run: Run): void => {
-    if (adapter.talk?.endLeft !== undefined) {
-      const { prompts, waiting } = want(run);
-      const here = new Set([...prompts, ...waiting].map(({ key }) => key));
-      const gone = waited.filter((key) => !here.has(key));
-      const all = run.wave.stopped === true && !stopped;
-      if ((all || gone.length > 0) && markLeft(root, (key) => all ? !here.has(key) : gone.includes(key))) startSweep();
-      stopped = run.wave.stopped === true;
-      waited = watchedIn(run);
-    }
-    store.save(run);
-  };
   return {
-    isSweeping: () => sweeps !== undefined,
-    // Asked once the run is this process's alone: what the last driver knew, and what it could not end.
+    through: (isCalled) => ender?.through(isCalled) ?? Effect.void,
     load: () => {
       const run = loadRun();
-      waited = run === undefined ? [] : watchedIn(run);
-      stopped = run?.wave.stopped === true;
-      if (leftNotes(dir).length > 0) startSweep();
+      if (run !== undefined) ender?.loaded(run);
       return run;
     },
-    save,
-    send: (prompt) => rounds.send(outgoing(prompt)),
+    save: (run) => { ender?.storing(run, rounds.hasEnded); store.save(run); },
+    send: async (prompt) => { await ender?.ready(prompt.key); return rounds.send(outgoing(prompt)); },
     ...(adapter.unkept === undefined ? {} : { unkept: adapter.unkept(seen) }),
     // What a dead driver has left of its commands is of no use: one that is still wanted is run again from its start.
     rejoin: async () => { await Effect.runPromise(endLeft(realpathSync(dir))); return rounds.rejoin(); },
@@ -159,13 +129,8 @@ export const driveRun = (id: string): Effect.Effect<Want | undefined, Refused> =
     if (isCalled()) continue;
     // The check of a gate that was answered while it ran is still at work.
     yield* endLeft(realpathSync(dir));
-    // What weef ended is ended before the run is settled: a driver that dies now leaves it to the next one. A command that
-    // comes meanwhile is taken up first.
-    const until = Date.now() + 10_000;
-    yield* Effect.sync(harness.isSweeping).pipe(
-      Effect.repeat({ until: (is) => !is || isCalled() || Date.now() >= until, schedule: Schedule.spaced(WATCH) }));
+    yield* harness.through(isCalled);
     if (isCalled()) continue;
-    if (harness.isSweeping()) unanswered(dir);
     store.settle();
     // The owner hears of the end once it is settled, also when this driver took up a run that another one left over.
     const ended = yield* Effect.fromResult(store.load());
@@ -236,10 +201,8 @@ export const tick: Effect.Effect<{ readonly going: number; readonly started: rea
   const { rows } = yield* newestRuns(0, ({ run, state }) => ({ run, state }));
   const going = rows.flatMap((one) => "state" in one && (one.state === "running" || one.state === "interrupted") ? [one] : []);
   const lost = going.filter(({ state }) => state === "interrupted").map(({ run }) => run);
-  for (const run of yield* Effect.fromResult(runIds())) {
-    const dir = runDirOf(run);
-    if (dir !== undefined && ![...going, ...rows.filter((one) => "unreadable" in one)].some((one) => one.run === run) && leftNotes(dir).length > 0) lost.push(run);
-  }
+  const rest = new Set([...going, ...rows.filter((one) => "unreadable" in one)].map(({ run }) => run));
+  for (const run of yield* Effect.fromResult(runIds())) if (!rest.has(run) && owes(runDirOf(run) ?? "")) lost.push(run);
   // One that no driver can move is named, and keeps no other from starting.
   const tried = yield* Effect.forEach(lost, (run) => Effect.map(Effect.result(startDriver(run)), (done) => ({ run, done })));
   const started = tried.filter(({ done }) => Result.isSuccess(done)).map(({ run }) => run);

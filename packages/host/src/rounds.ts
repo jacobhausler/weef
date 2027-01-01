@@ -1,6 +1,6 @@
 // The agents of one run: a prompt is one process of the harness in a folder of its own, a group that writes files and outlives the driver.
 import { spawn } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import * as Effect from "effect/Effect";
 import * as Schedule from "effect/Schedule";
@@ -18,7 +18,7 @@ echo $? > "$dir/exit.tmp"; mv "$dir/exit.tmp" "$dir/exit"`;
 const SHELL_NAME = "weef";
 
 /** A prompt that was sent, with its place in the order they were sent in. */
-type Sent = Prompt & {
+export type Sent = Prompt & {
   readonly nth: number;
   /** What its session had used by then, when the harness keeps books of its own. */
   readonly used?: Used;
@@ -52,6 +52,8 @@ type Rounds = {
   /** Whether a prompt begins a new conversation: none of the earlier prompts of its key had a reply in a session. */
   readonly isNew: (prompt: Prompt) => boolean;
   readonly dirOf: (promptId: string) => string;
+  /** Whether `ended` of a round has been resolved: one that has not is at work for whoever follows it, whatever its process does now. */
+  readonly hasEnded: (promptId: string) => boolean;
 };
 
 const pidIn = (dir: string): number | undefined => existsSync(join(dir, "pid")) ? Number(readFileSync(join(dir, "pid"), "utf8")) || undefined : undefined;
@@ -81,10 +83,12 @@ export function endAll(root: string): void {
   for (const pid of look().allIn(root)) killTree(pid);
 }
 
-const roundIn = (root: string, id: string): string => join(root, encodeURIComponent(id));
+/** The step of an agent, by the key of its prompts or the id of one. */
+export const stepOf = (key: string): string => key.slice(0, key.lastIndexOf("#"));
+export const roundIn = (root: string, id: string): string => join(root, encodeURIComponent(id));
 
 /** Every prompt that was sent, the first one first. One in `known`, by the name of its folder, is not read again. */
-const sentIn = (root: string, known = new Map<string, Sent>()): readonly Sent[] => readdirSync(root).flatMap((name) => {
+export const sentIn = (root: string, known = new Map<string, Sent>()): readonly Sent[] => readdirSync(root).flatMap((name) => {
   const path = join(root, name, "prompt.json");
   const one = known.get(name) ?? (existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) as Sent : undefined);
   if (one === undefined) return [];
@@ -92,12 +96,14 @@ const sentIn = (root: string, known = new Map<string, Sent>()): readonly Sent[] 
   return [one];
 }).sort((one, other) => one.nth - other.nth);
 
-const textIn = (root: string, id: string, name: string): string | undefined => {
+export const textIn = (root: string, id: string, name: string): string | undefined => {
   const path = join(roundIn(root, id), name);
   return existsSync(path) ? readFileSync(path, "utf8") : undefined;
 };
+/** When the first of these files of a round was last written, of those that are there. */
+export const timeOf = (dir: string, ...names: readonly string[]): number | undefined => names.map((name) => statSync(join(dir, name), { throwIfNoEntry: false })?.mtimeMs).find((at) => at !== undefined);
 /** What the adapter hears of the round of a prompt, for one that asks more than once. */
-function hears(root: string, adapter: Adapter): (id: string) => Heard {
+export function hears(root: string, adapter: Adapter): (id: string) => Heard {
   const printed = printedSoFar(adapter.skips);
   return (id) => adapter.hear({ stdout: printed(join(roundIn(root, id), "stdout")), stderr: textIn(root, id, "stderr") ?? "" });
 }
@@ -113,8 +119,9 @@ export function workingIn(root: string, adapter: Adapter, key: string): Session 
   return id === undefined ? undefined : { id, ...(profile === undefined ? {} : { profile }) };
 }
 
-/** `args` go to every program, `home` is its harness home, `envOf` is one program's environment, `onLeft` hears a round ended by weef. */
-export function roundsIn(root: string, adapter: Adapter, args: readonly string[], envOf: (prompt: Prompt) => NodeJS.ProcessEnv, home?: string, onLeft?: () => void): Rounds {
+/** `args` go to every program of this harness, `home` is the one that they use, `envOf` is what one has in its environment, and `ending`
+ *  hears of a round before its program is ended. */
+export function roundsIn(root: string, adapter: Adapter, args: readonly string[], envOf: (prompt: Prompt) => NodeJS.ProcessEnv, home?: string, ending?: (id: string) => void): Rounds {
   makeDir(root);
   const text = (id: string, name: string): string | undefined => textIn(root, id, name);
   const heard = hears(root, adapter);
@@ -170,12 +177,9 @@ export function roundsIn(root: string, adapter: Adapter, args: readonly string[]
     const dir = roundIn(root, id);
     yield* Effect.sync(() => isOver(id) || pidIn(dir) !== undefined).pipe(Effect.repeat({ until: (is) => is, schedule: Schedule.spaced(POLL) }));
     const pid = pidIn(dir);
-    if (pid !== undefined && roundLives(dir)) {
-      // The file stands for what weef ended, before its program is killed: what the session left outside ends with it.
-      if (adapter.talk?.endLeft !== undefined) writeFileSync(join(dir, "left"), "");
-      killTree(pid);
-      onLeft?.();
-    }
+    if (pid === undefined || !roundLives(dir)) return;
+    ending?.(id);
+    killTree(pid);
   });
 
   /** Ends a round that goes on past its turn limit. Its folder keeps that, for a driver that comes later. */
@@ -191,15 +195,17 @@ export function roundsIn(root: string, adapter: Adapter, args: readonly string[]
     );
   };
 
+  const heardOf = new Set<string>();
   const over = (prompt: Prompt): Effect.Effect<RoundEnd> => {
     const { id } = prompt;
     return Effect.sync(() => isOver(id)).pipe(
       Effect.repeat({ until: (is) => is, schedule: Schedule.spaced(POLL) }),
       Effect.raceFirst(capped(prompt)),
       Effect.andThen(Effect.sync(() => {
+        heardOf.add(id);
         const death = deathOf(prompt);
         // A program that was killed left no `exit`, and the last it wrote is the nearest there is to its end.
-        const last = ["exit", "stdout", "pid"].map((name) => statSync(join(roundIn(root, id), name), { throwIfNoEntry: false })?.mtimeMs).find((at) => at !== undefined);
+        const last = timeOf(roundIn(root, id), "exit", "stdout", "pid");
         return { turns: conversation(id), endedAtMs: Math.floor(last ?? Date.now()), ...(death === undefined ? {} : { death }) };
       })),
     );
@@ -207,7 +213,7 @@ export function roundsIn(root: string, adapter: Adapter, args: readonly string[]
 
   const follow = (prompt: Prompt): Running => {
     const ended = Effect.runPromise(over(prompt));
-    const sentAtMs = statSync(join(roundIn(root, prompt.id), "prompt.json"), { throwIfNoEntry: false })?.mtimeMs;
+    const sentAtMs = timeOf(roundIn(root, prompt.id), "prompt.json");
     return { sentAtMs, ended, said: () => conversation(prompt.id), end: async () => { await Effect.runPromise(end(prompt.id)); await ended; } };
   };
 
@@ -219,13 +225,12 @@ export function roundsIn(root: string, adapter: Adapter, args: readonly string[]
 
   return {
     dirOf: (id) => roundIn(root, id),
+    hasEnded: (id) => heardOf.has(id),
     isNew: (prompt) => sessionFor(prompt) === undefined,
     send: (prompt) => {
       const dir = roundIn(root, prompt.id);
       const earlier = sent();
       const session = sessionFor(prompt);
-      // In the same session the agent is at its work again: what it has running is its own, not an earlier round's debt.
-      if (session !== undefined) for (const one of earlier) if (one.key === prompt.key && one.id !== prompt.id && heard(one.id).session === session) rmSync(join(roundIn(root, one.id), "left"), { force: true });
       makeDir(dir);
       const promptFile = join(dir, "prompt.txt");
       const nth = earlier.find(({ id }) => id === prompt.id)?.nth ?? (earlier.at(-1)?.nth ?? 0) + 1;
@@ -245,33 +250,6 @@ export function roundsIn(root: string, adapter: Adapter, args: readonly string[]
     },
     rejoin: () => Object.fromEntries(sent().filter(({ id }) => isTaken(roundIn(root, id))).map((prompt) => [prompt.id, follow(prompt)])),
   };
-}
-
-/** The rounds of `root` that carry `left`, with the session each ran in, when its agent ever named one. */
-export function leftIn(root: string, adapter: Adapter, home?: string): readonly { readonly file: string; readonly session?: Session }[] {
-  if (!existsSync(root)) return [];
-  const heard = hears(root, adapter);
-  const sent = sentIn(root);
-  return sent.flatMap(({ id: round, key, nth, launch: { profile } }) => {
-    const file = join(roundIn(root, round), "left");
-    if (!existsSync(file)) return [];
-    // One that was ended before it named its session had been asked again in the last.
-    const id = sent.filter((one) => one.key === key && one.nth <= nth).map((one) => heard(one.id).session).findLast((session) => session !== undefined);
-    return [id === undefined ? { file } : { file, session: { id, ...(home === undefined ? {} : { home }), ...(profile === undefined ? {} : { profile }) } }];
-  });
-}
-
-/** Marks the rounds whose prompt key `match` takes as ended by weef; says whether it wrote any. */
-export function markLeft(root: string, match: (key: string) => boolean): boolean {
-  if (!existsSync(root)) return false;
-  let marked = false;
-  for (const one of sentIn(root)) {
-    if (!match(one.key)) continue;
-    // One that could not be ended before is tried again.
-    writeFileSync(join(roundIn(root, one.id), "left"), "");
-    marked = true;
-  }
-  return marked;
 }
 
 /** The turns of one prompt with what it used on the last reply, from what its session had used before it and by its end. */

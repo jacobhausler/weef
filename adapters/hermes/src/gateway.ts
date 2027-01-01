@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { Unreached, type Session, type Talk } from "@weefco/weef";
+import { Unreached, type EndedSession, type Session, type Talk } from "@weefco/weef";
 import { hermesBin, homeOf, homeOr } from "./homes.ts";
 
 /** The gateway is not there, does not answer or says no. `reason` is its own word for its no. */
@@ -38,41 +38,50 @@ export const prompt: Talk["prompt"] = (to, message, queue) => {
   });
 };
 
-/** Ends what these sessions left running in the background, over one connection for each home, the homes side by side;
- *  one answer for each. A session is resumed first, since Hermes lets a session go when its client ends; every listed row
- *  is killed, as its scope, while `mayEnd` allows it. */
-export const endLeft: NonNullable<Talk["endLeft"]> = async (sessions, mayEnd) => {
-  const places = new Map<string, Session[]>();
+const whyOf = (cause: unknown): string => cause instanceof Error && cause.message !== "" ? cause.message : String(cause);
+
+/** Ends the background commands of these sessions, one session after the other over one connection for each home, and the homes side by side. */
+export const endLeft: NonNullable<Talk["endLeft"]> = async (sessions) => {
+  const places = new Map<string, EndedSession[]>();
   for (const one of sessions) places.set(placeOf(one), [...(places.get(placeOf(one)) ?? []), one]);
   const all = await Promise.all([...places].map(async ([place, mine]) => {
-    const answers: { readonly session: string; readonly why?: string }[] = [];
-    try {
-      await connected(place, async (call) => {
-        for (const { id } of mine) {
-          try {
-            const { session_id } = await call("session.resume", { session_id: id, omit_messages: true });
-            const rows = (await call("process.list", { session_id }))["processes"];
-            if (!Array.isArray(rows)) throw new Error("the gateway gave no list of processes");
-            const notes: string[] = [];
-            for (const row of rows.filter((one): one is Fields => one !== null && typeof one === "object")) {
-              if (!mayEnd(id)) break;
-              const processId = String(row["session_id"] ?? "");
-              const { status, error, scope_stop_failed: scope } = await call("process.kill", { session_id, process_id: processId });
-              if (status === "killed" || (status === "already_exited" && !scope)) continue;
-              notes.push(`${processId}: ${typeof error === "string" && error !== "" ? error : String(status ?? "no status")}${typeof scope === "string" && scope !== "" ? ` (scope ${scope} did not stop)` : ""}`);
-            }
-            answers.push(notes.length === 0 ? { session: id } : { session: id, why: `could not end ${String(notes.length)} of its processes (${notes.join("; ")})` });
-          } catch (cause) { answers.push({ session: id, why: cause instanceof Error && cause.message !== "" ? cause.message : String(cause) }); }
-        }
-      }, LEFT_MS);
-    } catch (cause) {
-      const why = cause instanceof Error && cause.message !== "" ? cause.message : String(cause);
-      for (const { id } of mine) if (!answers.some(({ session }) => session === id)) answers.push({ session: id, why });
-    }
-    return answers;
+    const answers = new Map<string, string | undefined>();
+    const why = await connected(place, async (call) => {
+      for (const one of mine) answers.set(one.id, await endIn(call, one).catch(whyOf));
+    }, LEFT_MS).catch(whyOf);
+    return mine.map(({ id }) => ({ session: id, why: answers.has(id) ? answers.get(id) : why ?? undefined }));
   }));
-  return all.flat();
+  return all.flat().map(({ session, why }) => ({ session, ...(why === undefined ? {} : { why }) }));
 };
+
+/** Ends the commands of one session, each with its scope, and says which it could not end. */
+async function endIn(call: Call, { id, beforeMs }: EndedSession): Promise<string | undefined> {
+  const refusal = (cause: unknown): string => {
+    // The gateway itself is gone, or hangs.
+    if (!(cause instanceof No) || cause.reason === undefined) throw cause;
+    return cause.reason;
+  };
+  // Hermes lets a session go when its client ends, and lists nothing for one that nobody has resumed.
+  const resumed = await call("session.resume", { session_id: id, omit_messages: true }).catch(refusal);
+  // It has no such session any more, and so nothing of it.
+  if (resumed === "not_found") return undefined;
+  if (typeof resumed === "string") return `the gateway refused session.resume: ${resumed}`;
+  const { session_id } = resumed;
+  const { processes } = await call("process.list", { session_id });
+  if (!Array.isArray(processes)) throw new Error("the gateway gave no list of processes");
+  const notes: string[] = [];
+  for (const { session_id: process_id, command, started_epoch: startedS } of processes as readonly Fields[]) {
+    const note = (why: string): void => { notes.push(`${String(process_id)} (${String(command).slice(0, 80)}): ${why}`); };
+    if (typeof startedS !== "number" || startedS <= 0) { note("Hermes does not say when it was started, so it may be somebody else's"); continue; }
+    if (startedS * 1000 > beforeMs) continue;
+    const killed = await call("process.kill", { session_id, process_id }).catch(refusal);
+    if (killed === "process_not_found") continue;
+    if (typeof killed === "string") { note(killed); continue; }
+    const { status, error, scope_stop_failed: scope } = killed;
+    if (status !== "killed" && (status !== "already_exited" || scope)) note(String(error ?? (scope ? `its scope ${String(scope)} did not stop` : status)));
+  }
+  return notes.length === 0 ? undefined : `could not end ${String(notes.length)} of its commands: ${notes.join("; ")}`;
+}
 
 /** Hands a text to the turn a session is in the middle of, which reads it after the tool call it is at. */
 export const steer: Talk["steer"] = (to, text) => {

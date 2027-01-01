@@ -14,8 +14,8 @@ const prompt = readFileSync(0, "utf8");
 appendFileSync(`${file}.log`, `${JSON.stringify({ key, session, resumed: earlier !== undefined, pid: process.pid, prompt, run: process.env.WEEF_RUN, cwd: process.cwd(), hidden: process.env.STANDIN_SESSION })}\n`);
 const say = (line) => process.stdout.write(`${JSON.stringify(line)}\n`);
 
-// A harness that has yet to open the session of an agent asked again in the last.
-if (seat.slowStart !== undefined && earlier !== undefined) await new Promise((next) => setTimeout(next, seat.slowStart));
+// One that is asked again may hang before it has opened its session.
+if (seat.hangsAgain && earlier !== undefined) await new Promise((next) => setTimeout(next, 60_000));
 say({ type: "session", id: session });
 for (const [path, text] of Object.entries(seat.writes ?? {})) {
   // The run dir is two levels above the work dir.
@@ -29,27 +29,14 @@ if (seat.refused !== undefined) {
 }
 // A command that it runs has a process group of its own, and prints to this process.
 if (seat.runs !== undefined) spawn("/bin/sh", ["-c", seat.runs], { detached: true, stdio: ["ignore", "pipe", "pipe"] });
-// A background command of this session, like a terminal tool's, which a harness can list and end from outside. It starts a
-// session of its own and is left to init, so killing the round's process tree does not touch it.
-const background = (command) => {
-  const start = 'const child = require("node:child_process").spawn("/bin/sh", ["-c", process.argv[1]], { detached: true, stdio: "ignore" }); child.unref(); console.log(child.pid);';
-  const started = spawnSync(process.execPath, ["-e", start, command], { encoding: "utf8" });
-  const pid = Number(String(started.stdout).trim());
-  appendFileSync(join(dirname(file), "background.jsonl"), `${JSON.stringify({ session, command, process: `bg-${String(pid)}`, pid, since_ms: Date.now() })}\n`);
-  return pid;
+// A command that it leaves in the background of its session is no child of it, and `left-adapter.ts` ends it by its line here.
+const leave = () => {
+  const start = 'const left = require("node:child_process").spawn("sleep", ["300"], { detached: true, stdio: "ignore" }); left.unref(); console.log(left.pid);';
+  const pid = Number(spawnSync(process.execPath, ["-e", start], { encoding: "utf8" }).stdout);
+  appendFileSync(join(dirname(file), "background.jsonl"), `${JSON.stringify({ run: process.env.WEEF_RUN, key, session, pid, sinceMs: Date.now() })}\n`);
 };
-if (seat.background !== undefined && !(seat.backgroundOnce && earlier !== undefined)) {
-  let pid = background(seat.background);
-  let again = false;
-  // An agent that starts its command again once it is gone.
-  if (seat.restartsMs !== undefined) setInterval(() => {
-    try { process.kill(pid, 0); } catch {
-      if (again) return;
-      again = true;
-      setTimeout(() => { pid = background(seat.restarts ?? seat.background); again = false; }, seat.restartsMs);
-    }
-  }, 20);
-}
+let leaves = seat.leaves ?? 0;
+if (leaves-- > 0) leave();
 // So many MB of lines that its adapter skips.
 const noise = `${JSON.stringify({ type: "noise", text: "x".repeat(1000) })}\n`.repeat(1000);
 for (let nth = 0; nth < (seat.chattersMb ?? 0); nth += 1) writeSync(1, noise);
@@ -59,7 +46,10 @@ for (let nth = 0; nth < (seat.calls ?? 0); nth += 1) {
   await new Promise((next) => setTimeout(next, seat.paceMs ?? 0));
 }
 // One that waits is let go by a file beside the script.
-while (seat.waitsFor !== undefined && !existsSync(join(dirname(file), `${seat.waitsFor}.go`))) await new Promise((next) => setTimeout(next, 10));
+while (seat.waitsFor !== undefined && !existsSync(join(dirname(file), `${seat.waitsFor}.go`))) {
+  if (leaves-- > 0) leave();
+  await new Promise((next) => setTimeout(next, 10));
+}
 if (seat.exit !== undefined) process.exit(seat.exit);
 const later = earlier !== undefined;
 say({ type: "reply", text: later && seat.answersOnce ? "That is all." : `\`\`\`json\n${JSON.stringify(seat.says)}\n\`\`\`\n`, tokens: later ? 0 : seat.spends ?? 0 });

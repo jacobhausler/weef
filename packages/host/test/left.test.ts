@@ -1,434 +1,244 @@
-// What a stopped or cut-off run leaves at work: a round folder carries `left` until the harness ends what its session left
-// running, or holds the reason. Once a stop has been answered, no background command of the run is alive, or the reply
-// and `status` name its step; whatever the order of events, and also when the adapter hangs or the driver dies.
+// What agents leave running in their harness: weef has it ended for every agent that it cuts off and for all of a run that is stopped,
+// or a reply and `status` name the step and say why not, whenever its driver dies. What an agent leaves that ends by itself lives on.
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
-import { appendFileSync, existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
-import { STORED_VERSION } from "@weefco/weef-core";
-import { agent, box, driversOf, lives, until, type Said } from "./support/box.ts";
+import { rng } from "../../core/test/support/gen.ts";
+import { killGroup, look } from "../src/processes.ts";
+import { agent, box, driversOf, lives, until } from "./support/box.ts";
+import { rowsIn, type Row } from "./support/left-adapter.ts";
 
-const LEFT = join(import.meta.dirname, "support/left-adapter.ts");
-const EACH = join(import.meta.dirname, "support/slow-each-adapter.ts");
-const NOANSWER = join(import.meta.dirname, "support/noanswer-adapter.ts");
-const OTHER = "other-session";
+type Note = { readonly step: string; readonly why: string };
+const NEVER = "never";
 
-type Row = { readonly session: string; readonly command: string; readonly process: string; readonly pid: number };
-type Notes = { readonly atWork?: readonly { readonly step: string; readonly why: string }[] };
-
-/** Small deterministic generator, so each seed is one order of events. */
-function seeded(seed: number): () => number {
-  let state = (seed + 0x9e37_79b9) >>> 0;
-  return () => {
-    state = (state + 0x6d2b_79f5) >>> 0;
-    let t = state;
-    t = Math.imul(t ^ (t >>> 15), t | 1);
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-    return ((t ^ (t >>> 14)) >>> 0) / 0x1_0000_0000;
+function leaving(t: TestContext, seats: Readonly<Record<string, object>>, env: Readonly<Record<string, string>> = {}) {
+  const at = box(seats, { harnesses: { talker: { module: join(import.meta.dirname, "support/left-adapter.ts") } } });
+  Object.assign(at.env, { TALKER_HOME: at.home, ...env });
+  t.after(() => { for (const { pid } of rowsIn(at.home)) killGroup(pid); });
+  const left = (key?: string): readonly Row[] => rowsIn(at.home).filter((row) => key === undefined || row.key === key);
+  return {
+    ...at, left,
+    living: (key?: string): readonly Row[] => left(key).filter(({ pid }) => lives(pid)),
+    /** Until this many commands of an agent have been left. */
+    has: (key: string, count = 1) => until(() => left(key).length, (length) => length >= count),
+    says: (what?: "no" | "nothing" | "hang"): void => { const file = join(at.home, "left-says"); if (what === undefined) rmSync(file, { force: true }); else writeFileSync(file, what); },
+    /** The sessions of each call that the harness got. */
+    asked: (): readonly (readonly string[])[] => existsSync(join(at.home, "ends.jsonl")) ? readFileSync(join(at.home, "ends.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line) as string[]) : [],
+    notes: async (run: string, ...more: readonly string[]): Promise<readonly Note[]> => (await at.ok("status", run, ...more)).atWork ?? [],
+    die: (run: string): void => { for (const pid of driversOf(run)) try { process.kill(pid, "SIGKILL"); } catch { /* It was over by then. */ } },
+    quiet: (run: string) => until(() => driversOf(run), (drivers) => drivers.length === 0),
   };
 }
+const ENDS = { says: { ok: true }, leaves: 1 };
+const WAITS = { waitsFor: NEVER, leaves: 1 };
 
-const alive = (pid: number): boolean => lives(pid);
-const rowsOf = (home: string): readonly Row[] => existsSync(join(home, "background.jsonl"))
-  ? readFileSync(join(home, "background.jsonl"), "utf8").trim().split("\n").filter((line) => line !== "").map((line) => JSON.parse(line) as Row)
-  : [];
+/** What an agent does once it has left a command, and whether weef always cuts it off. */
+const KINDS = {
+  ends: { node: {}, seats: [ENDS] },
+  fails: { node: { retry: { transient: 1, bounded: 0 } }, seats: [{ exit: 1, leaves: 1 }] },
+  // It leaves one after the other until it is let go.
+  waits: { node: {}, seats: [{ waitsFor: "go", says: { ok: true }, leaves: 20 }] },
+  limit: { node: { timeout: 1, on_fail: "skip" }, seats: [WAITS], isCut: () => true },
+  turns: { node: { max_turns: 1 }, seats: [{ ...WAITS, calls: 3 }], isCut: () => true },
+  again: { node: { timeout: 2, on_fail: "skip", retry: { transient: 0, bounded: 1 } }, seats: [{ ...WAITS, calls: 1 }], isCut: () => true },
+  quorum: { node: { goal: "Do {item}.", fanout: { items: ["x", "y", "z"], quorum: 1, quorum_drain_s: 0 } }, seats: [ENDS, WAITS, WAITS], isCut: (key: string) => !key.endsWith("#0") },
+} as const;
 
-function leftBox(t: TestContext, extra: Readonly<Record<string, string>> = {}, module = LEFT) {
-  const at = box({}, { harnesses: { left: { module } } });
-  at.env["TALKER_HOME"] = at.home;
-  Object.assign(at.env, extra);
-  const pids: number[] = [];
-  t.after(() => { for (const pid of pids) { try { process.kill(-pid, "SIGKILL"); } catch { try { process.kill(pid, "SIGKILL"); } catch { /* gone */ } } } });
-  return { at, pids };
-}
-
-/** One background command of a session that is not the run's, which no stop may touch. */
-function otherSession(at: ReturnType<typeof leftBox>["at"], t: TestContext): Row {
-  const file = join(at.home, "other.log");
-  const child = spawn("/bin/sh", ["-c", `while :; do echo x >> ${JSON.stringify(file)}; sleep 0.05; done`], { detached: true, stdio: "ignore" });
-  child.unref();
-  const row: Row = { session: OTHER, command: "writer", process: `other-${String(child.pid ?? 0)}`, pid: child.pid ?? 0 };
-  appendFileSync(join(at.home, "background.jsonl"), `${JSON.stringify({ ...row, since_ms: Date.now() })}\n`);
-  t.after(() => { try { process.kill(-row.pid, "SIGKILL"); } catch { /* gone */ } });
-  return row;
-}
-
-const scriptOf = (at: ReturnType<typeof leftBox>["at"], script: object): void => { writeFileSync(at.env["WEEF_STANDIN"] ?? "", JSON.stringify(script)); };
-const endsOf = (home: string): readonly { readonly sessions: readonly string[] }[] => existsSync(join(home, "ends.jsonl"))
-  ? readFileSync(join(home, "ends.jsonl"), "utf8").trim().split("\n").filter((line) => line !== "").map((line) => JSON.parse(line) as { readonly sessions: readonly string[] })
-  : [];
-
-test("a stop ends every background command of its run, or names the step: any order, refusal or slow adapter", async (t) => {
-  // Seeds 1 and 15 kill the driver under a harness that refuses and one that works; 2 has an exit handler; 3 refuses before the stop.
-  const one = async (seed: number): Promise<void> => {
-    const rand = seeded(seed);
-    const scenario = (["refused", "plain", "exit", "killed"] as const)[Math.min(3, Math.floor(rand() * 4))] ?? "plain";
-    const mode = (["normal", "refuse", "normal", "slow"] as const)[seed % 4] ?? "normal";
-    const refuse = mode === "refuse" && scenario !== "refused";
-    const { at, pids } = leftBox(t, scenario === "killed" || mode === "slow" ? { LEFT_MS: "800" } : {});
-    const names = (notes: Notes, step: string): boolean => Array.isArray(notes.atWork) && notes.atWork.some((note) => note.step === step && note.why !== "");
-    const other = otherSession(at, t);
-    if (scenario === "refused") {
-      writeFileSync(join(at.home, "refuse-left"), "");
-      scriptOf(at, { "a#0": { waitsFor: "never", background: "exec sleep 301" }, "b#0": { waitsFor: "never", background: "exec sleep 302" } });
-    } else {
-      if (refuse) writeFileSync(join(at.home, "refuse-left"), "");
-      scriptOf(at, {
-        "a#0": { says: { ok: true }, background: "exec sleep 301" },
-        "b#0": { waitsFor: "never", background: "exec sleep 302" },
-        ...(scenario === "exit" ? { "post#0": { waitsFor: "post", says: { ok: true }, background: "exec sleep 303" } } : {}),
-      });
-    }
-    const run = scenario === "refused"
-      ? await at.start([agent("a", { timeout: 1, on_fail: "skip" }), agent("b", { timeout: 30 })])
-      : scenario === "exit"
-        ? String((await at.ok("run", at.graph([agent("a", { timeout: 30 }), agent("b", { timeout: 30 }), agent("post", { timeout: 30 })], { on_exit: "post" }))).run)
-        : await at.start([agent("a", { timeout: 30 }), agent("b", { timeout: 30 })]);
-    const first = await until(() => rowsOf(at.home).filter((row) => row.session !== OTHER), (all) => all.length >= 2 && all.every((row) => alive(row.pid)));
-    pids.push(...first.map((row) => row.pid));
-    if (scenario === "refused") {
-      await until(async () => (await at.ok("status", run)) as Notes, (status) => names(status, "a"));
-      rmSync(join(at.home, "refuse-left"), { force: true });
-    }
-    if (rand() < 0.5) await sleep(Math.floor(rand() * 200));
-    let stopped: Said;
-    if (scenario === "killed") {
-      const stopping = at.weef("stop", run);
-      await until(async () => (await at.ok("status", run)) as Notes, (status) => Array.isArray(status.atWork) && status.atWork.length > 0);
-      for (const driver of driversOf(run)) { try { process.kill(driver, "SIGKILL"); } catch { /* gone */ } }
-      stopped = await stopping;
-    } else {
-      stopped = await at.weef("stop", run);
-    }
-    assert.equal(stopped.code, 0, `seed ${String(seed)}: ${stopped.stderr}${JSON.stringify(stopped.out)}`);
-    const reply = stopped.out as Notes;
-    const status = (await at.ok("status", run)) as Notes;
-    for (const row of first) {
-      const step = row.command.endsWith("301") ? "a" : "b";
-      if (refuse) {
-        assert.ok(alive(row.pid), `seed ${String(seed)}: the refused end killed ${step}'s command`);
-        assert.ok(names(reply, step) && names(status, step), `seed ${String(seed)}: reply and status must both name ${step}: ${JSON.stringify([reply.atWork, status.atWork])}`);
-      } else {
-        assert.equal(alive(row.pid), false, `seed ${String(seed)} ${mode}: ${step}'s command lives after stop`);
-        assert.equal(names(reply, step), false, `seed ${String(seed)}: the reply lists ended ${step}: ${JSON.stringify(reply.atWork)}`);
+test("nothing that an agent left is at work unnamed once weef has cut it off, and what the others left lives on", async (t) => {
+  const seeds = Array.from({ length: process.env["GAUNTLET_DEEP"] === "1" ? 40 : 8 }, (_, nth) => Number(process.env["GAUNTLET_SEED"] ?? 1) + nth);
+  await Promise.all(seeds.map(async (seed) => {
+    const r = rng(seed);
+    const kinds = new Map(["a", "b", "c", "d"].map((id) => [id, r.pick(Object.keys(KINDS) as (keyof typeof KINDS)[])] as const));
+    const nodes = [...kinds].map(([id, kind]) => agent(id, { timeout: 60, on_fail: "skip", ...KINDS[kind].node }));
+    if (r.chance(0.5)) nodes.push({ id: "gate", type: "gate", question: "go on?", options: ["yes"] });
+    const at = leaving(t, Object.fromEntries([...kinds].flatMap(([id, kind]) => KINDS[kind].seats.map((seat, nth) => [`${id}#${String(nth)}`, seat]))), { LEFT_MS: r.pick(["0", "300"]) });
+    const run = await at.start(nodes);
+    const said: string[] = [[...kinds].join(" ")];
+    const ended = new Set<string>();
+    let isStopped = false;
+    const isCut = ({ key }: Row): boolean => {
+      const kind = KINDS[kinds.get(key.replace(/#.*/u, "")) ?? "ends"];
+      return isStopped || ended.has(key) || ("isCut" in kind && kind.isCut(key));
+    };
+    /** Tells the run something, while its driver may die at any moment of it. */
+    const tell = async (...args: readonly string[]): Promise<void> => {
+      const dies = r.chance(0.5) ? r.int(600) : undefined;
+      said.push(`${args[0] === "amend" ? "amend" : args.join(" ").replace(run, "")}${dies === undefined ? "" : `, its driver dies after ${String(dies)} ms`}`);
+      if (dies !== undefined) setTimeout(() => { at.die(run); }, dies);
+      const { code, out, stderr } = await at.weef(...args);
+      assert.ok(code === 0 || code === 3, `${String(seed)}: ${said.join("; ")}: ${String(code)} ${stderr}${JSON.stringify(out)}`);
+      if (code !== 0) return;
+      isStopped = args[0] === "stop";
+      const now = ((out.ended ?? []) as readonly { readonly step: string; readonly item?: number }[]).map(({ step, item = 0 }) => `${step}#${String(item)}`);
+      for (const key of now) ended.add(key);
+      const notes = [await at.notes(run), await at.notes(run, "--detail"), out.atWork ?? []] as const;
+      for (const row of at.living()) {
+        if (!isStopped && !now.includes(row.key)) continue;
+        for (const names of notes) assert.ok((names as readonly Note[]).some(({ step, why }) => row.key.startsWith(`${step}#`) && why !== ""), `${String(seed)}: ${said.join("; ")}: ${row.key} is at work, and only this is named: ${JSON.stringify(notes)}`);
       }
+    };
+    for (let acts = 1 + r.int(4); acts > 0; acts -= 1) {
+      await sleep(r.int(2500));
+      const [id] = r.pick([...kinds]);
+      const act = r.pick(["kill", "amend", "no", "works"] as const);
+      if (act === "kill") await tell("kill", run, id);
+      else if (act === "amend") await tell("amend", run, "--graph", at.graph(nodes.filter((node) => node["id"] !== id)), "--accept", "*");
+      else { said.push(act); at.says(act === "no" ? "no" : undefined); }
     }
-    if (!refuse) assert.equal(reply.atWork, undefined, `seed ${String(seed)}: the reply lists ended work: ${JSON.stringify(reply.atWork)}`);
-    if (scenario === "exit") {
-      const all = await until(() => rowsOf(at.home).filter((row) => row.session !== OTHER), (rows) => rows.length >= 3);
-      pids.push(...all.map((row) => row.pid));
-      const post = all.find((row) => row.command.endsWith("303"));
-      assert.ok(alive(post?.pid ?? 0), `seed ${String(seed)}: the exit handler's command was ended while it works`);
-      writeFileSync(join(at.home, "post.go"), "");
-      await at.weef("wait", run);
-      await until(() => alive(post?.pid ?? 0), (is) => !is);
-      assert.equal(((await at.ok("status", run)) as Notes).atWork, undefined, `seed ${String(seed)}: status after the exit handler`);
-    }
-    assert.ok(alive(other.pid), `seed ${String(seed)}: another session's command was ended`);
-  };
-  await Promise.all([1, 2, 3, 15].map(one));
-});
-
-test("a step that ends by itself keeps what it left, and asks the adapter nothing", async (t) => {
-  const { at, pids } = leftBox(t);
-  scriptOf(at, { "a#0": { says: { ok: true }, background: "exec sleep 300" } });
-  const run = await at.start([agent("a", { timeout: 30 })]);
-  const rows = await until(() => rowsOf(at.home), (all) => all.length >= 1 && alive(all[0]?.pid ?? 0));
-  pids.push(rows[0]?.pid ?? 0);
-  const over = await at.ok("wait", run);
-  assert.equal(over.status, "done", JSON.stringify(over));
-  assert.ok(alive(rows[0]?.pid ?? 0), "a done step lost its command");
-  assert.equal(((await at.ok("status", run)) as Notes).atWork, undefined);
-});
-
-test("an ordinary answer with an all_results field keeps its command like any other done step", async (t) => {
-  const { at, pids } = leftBox(t);
-  scriptOf(at, { "a#0": { says: { all_results: [null] }, background: "exec sleep 300" } });
-  const run = await at.start([agent("a", { timeout: 30 })]);
-  const rows = await until(() => rowsOf(at.home), (all) => all.length >= 1 && alive(all[0]?.pid ?? 0));
-  pids.push(rows[0]?.pid ?? 0);
-  const over = await at.ok("wait", run);
-  assert.equal(over.status, "done", JSON.stringify(over));
-  assert.ok(alive(rows[0]?.pid ?? 0), "a done step lost its command");
-});
-
-test("on_fail skip hides a time limit in the record, and the command is ended all the same", async (t) => {
-  const { at, pids } = leftBox(t);
-  scriptOf(at, { "a#0": { waitsFor: "never", background: "exec sleep 300" } });
-  const run = await at.start([agent("a", { timeout: 1, on_fail: "skip" })]);
-  const rows = await until(() => rowsOf(at.home), (all) => all.length >= 1 && alive(all[0]?.pid ?? 0));
-  pids.push(rows[0]?.pid ?? 0);
-  await at.ok("wait", run);
-  await until(() => alive(rows[0]?.pid ?? 0), (is) => !is);
-  assert.equal(((await at.ok("status", run)) as Notes).atWork, undefined);
-});
-
-test("a harness that never answers delays no stop past the host limit, and the reply and status name the step", async (t) => {
-  const { at, pids } = leftBox(t, { LEFT_HANG: "1" });
-  scriptOf(at, { "a#0": { waitsFor: "never", background: "exec sleep 300" } });
-  const run = await at.start([agent("a", { timeout: 30 })]);
-  const rows = await until(() => rowsOf(at.home), (all) => all.length >= 1 && alive(all[0]?.pid ?? 0));
-  pids.push(rows[0]?.pid ?? 0);
-  const started = Date.now();
-  const stopped = await at.weef("stop", run);
-  assert.equal(stopped.code, 0, `${stopped.stderr}${JSON.stringify(stopped.out)}`);
-  assert.ok(Date.now() - started < 15_000, `stop waited ${String(Date.now() - started)} ms`);
-  const note = (stopped.out as Notes).atWork?.[0];
-  assert.equal(note?.step, "a", JSON.stringify(stopped.out));
-  assert.match(note?.why ?? "", /did not answer/u);
-  const status = (await at.ok("status", run)) as Notes;
-  assert.match(status.atWork?.[0]?.why ?? "", /did not answer/u);
-  assert.ok(alive(rows[0]?.pid ?? 0));
-});
-
-test("a driver that dies while a reply waits for the end is followed by the next one", async (t) => {
-  for (const how of ["stop", "kill"] as const) {
-    const { at, pids } = leftBox(t, { LEFT_MS: "800" });
-    scriptOf(at, { "a#0": { waitsFor: "never", background: "exec sleep 301" }, "post#0": { waitsFor: "post", says: { ok: true } } });
-    const run = String((await at.ok("run", at.graph([agent("a", { timeout: 30 }), agent("post", { timeout: 30 })], { on_exit: "post" }))).run);
-    const rows = await until(() => rowsOf(at.home), (all) => all.length >= 1 && alive(all[0]?.pid ?? 0));
-    pids.push(rows[0]?.pid ?? 0);
-    const asked = how === "stop" ? at.weef("stop", run) : at.weef("kill", run, "a");
-    // The exit handler is asked behind the receipt, so no run that is over holds the reply.
-    await until(at.calls, (calls) => calls.some(({ key }) => key === "post#0"));
-    for (const driver of driversOf(run)) { try { process.kill(driver, "SIGKILL"); } catch { /* gone */ } }
-    const { code, stderr, out } = await asked;
-    assert.equal(code, 0, `${how}: ${stderr}${JSON.stringify(out)}`);
-    assert.equal(alive(rows[0]?.pid ?? 0), false, `${how}: nobody ended the command`);
-    assert.equal((out as Notes).atWork, undefined, `${how}: ${JSON.stringify(out)}`);
-    writeFileSync(join(at.home, "post.go"), "");
+    if (r.chance(0.5)) await tell("stop", run);
+    at.says();
+    at.file("go.go", "");
+    await at.weef("release", run, "gate", "yes");
     await at.weef("wait", run);
-  }
+    // For a run that was over while the harness still refused.
+    await at.ok("tick");
+    await at.quiet(run);
+    const now = `${String(seed)}: ${said.join("; ")}`;
+    for (const row of at.left()) assert.equal(lives(row.pid), !isCut(row), `${now}: what ${row.key} left ${isCut(row) ? "lives" : "is gone"}`);
+    assert.deepEqual(await at.notes(run), [], now);
+  }));
 });
 
-test("a tick or a second stop takes up an end that was refused before", async (t) => {
-  for (const how of ["tick", "stop"] as const) {
-    const { at, pids } = leftBox(t);
-    writeFileSync(join(at.home, "refuse-left"), "");
-    scriptOf(at, { "a#0": { waitsFor: "never", background: "exec sleep 301" } });
-    const run = await at.start([agent("a", { timeout: 30 })]);
-    const rows = await until(() => rowsOf(at.home), (all) => all.length >= 1 && alive(all[0]?.pid ?? 0));
-    pids.push(rows[0]?.pid ?? 0);
-    const stopped = await at.weef("stop", run);
-    assert.equal(stopped.code, 0, `${how}: ${stopped.stderr}${JSON.stringify(stopped.out)}`);
-    assert.ok(Array.isArray((stopped.out as Notes).atWork), `${how}: ${JSON.stringify(stopped.out)}`);
-    await until(() => driversOf(run), (drivers) => drivers.length === 0);
-    rmSync(join(at.home, "refuse-left"), { force: true });
-    const moved = how === "tick" ? await at.weef("tick") : await at.weef("stop", run);
-    assert.equal(moved.code, how === "tick" ? 0 : 3, `${how}: ${moved.stderr}${JSON.stringify(moved.out)}`);
-    await until(() => alive(rows[0]?.pid ?? 0), (is) => !is);
-    await until(() => driversOf(run), (drivers) => drivers.length === 0);
-    assert.equal(((await at.ok("status", run)) as Notes).atWork, undefined, how);
-  }
-});
-
-test("the replies of kill and amend give the reason the end failed, and status --detail names it too", async (t) => {
-  for (const how of ["kill", "amend"] as const) {
-    const { at, pids } = leftBox(t, { LEFT_MS: "1000" });
-    writeFileSync(join(at.home, "refuse-left"), "");
-    scriptOf(at, { "a#0": { waitsFor: "never", background: "exec sleep 301" }, "b#0": { waitsFor: "never" } });
-    const run = await at.start([agent("a", { timeout: 30 }), agent("b", { timeout: 30 })]);
-    const rows = await until(() => rowsOf(at.home), (all) => all.length >= 1 && alive(all[0]?.pid ?? 0));
-    pids.push(rows[0]?.pid ?? 0);
-    const began = Date.now();
-    const reply = how === "kill" ? await at.weef("kill", run, "a") : await at.weef("amend", run, "--graph", at.graph([agent("b", { timeout: 30 })]), "--accept", "*");
-    assert.equal(reply.code, 0, `${how}: ${reply.stderr}${JSON.stringify(reply.out)}`);
-    assert.ok(Date.now() - began < 10_000, `${how} waited ${String(Date.now() - began)} ms`);
-    const notes = (reply.out as Notes).atWork;
-    assert.ok(Array.isArray(notes) && notes.some((note) => note.step === "a" && note.why === "the harness refused to end it"), `${how}: ${JSON.stringify(reply.out)}`);
-    const detail = (await at.ok("status", run, "--detail")) as Notes;
-    assert.ok(Array.isArray(detail.atWork) && detail.atWork.some((note) => note.step === "a" && note.why !== ""), `${how} detail: ${JSON.stringify(detail.atWork)}`);
-    assert.ok(alive(rows[0]?.pid ?? 0));
-  }
-});
-
-test("a time limit, kill or amendment that ends an agent waiting to be asked again ends what it left", async (t) => {
-  for (const how of ["limit", "limit-skip", "kill", "amend"] as const) {
-    const { at, pids } = leftBox(t);
-    scriptOf(at, { "a#0": { exit: 1, background: "exec sleep 301" }, "b#0": { waitsFor: "b", says: { ok: true } } });
-    const more = how === "limit" || how === "limit-skip"
-      ? { timeout: 2, retry: { transient: 1, bounded: 0 }, ...(how === "limit-skip" ? { on_fail: "skip" } : {}) }
-      : { retry: { transient: 1, bounded: 0 } };
-    const run = await at.start([agent("a", more), agent("b", { timeout: 30 })]);
-    const rows = await until(() => rowsOf(at.home), (all) => all.length >= 1 && alive(all[0]?.pid ?? 0));
-    pids.push(rows[0]?.pid ?? 0);
-    if (how === "limit" || how === "limit-skip") {
-      await until(async () => await at.ok("status", run), (status) => ["failed", "skipped"].includes(status.steps?.a?.state));
-    } else {
-      await until(async () => await at.ok("status", run), (status) => status.steps?.a?.retryAtMs !== undefined);
-      const reply = how === "kill" ? await at.weef("kill", run, "a") : await at.weef("amend", run, "--graph", at.graph([agent("b", { timeout: 30 })]), "--accept", "*");
-      assert.equal(reply.code, 0, `${how}: ${reply.stderr}${JSON.stringify(reply.out)}`);
-    }
-    await until(() => alive(rows[0]?.pid ?? 0), (is) => !is);
-    assert.equal(((await at.ok("status", run)) as Notes).atWork, undefined, how);
-  }
-});
-
-test("a pass under way leaves alone what the agent starts after it is asked again in the same session", async (t) => {
-  const { at, pids } = leftBox(t, { LEFT_MS: "6000" });
-  scriptOf(at, { "a#0": { calls: 1, waitsFor: "never", background: "exec sleep 301" } });
-  const run = await at.start([agent("a", { timeout: 2, retry: { transient: 0, bounded: 1 } }), agent("z", { after: ["a"], timeout: 60 })]);
-  const first = await until(() => rowsOf(at.home), (all) => all.length >= 1 && alive(all[0]?.pid ?? 0));
-  pids.push(first[0]?.pid ?? 0);
-  scriptOf(at, { "a#0": { says: { ok: true }, background: "exec sleep 302" }, "z#0": { waitsFor: "z", says: { ok: true } } });
-  const rows = await until(() => rowsOf(at.home), (all) => all.length >= 2 && alive(all[1]?.pid ?? 0));
-  pids.push(rows[1]?.pid ?? 0);
-  writeFileSync(join(at.home, "z.go"), "");
-  const over = await at.ok("wait", run);
-  assert.equal(over.status, "done", JSON.stringify(over));
-  assert.ok(alive(rows[1]?.pid ?? 0), "the earlier pass killed the command of the new round");
-  assert.equal(((await at.ok("status", run)) as Notes).atWork, undefined);
-});
-
-test("a stop takes up an end that was refused before, and waits for it, whether a gate holds the run or its driver waits at one", async (t) => {
-  for (const gate of [{ question: "go?", options: ["yes", "no"] }, { wait: { wait_s: 600 } }]) {
-    const { at, pids } = leftBox(t, { LEFT_MS: "1500" });
-    writeFileSync(join(at.home, "refuse-left"), "");
-    scriptOf(at, { "a#0": { waitsFor: "never", background: "exec sleep 301" } });
-    const run = await at.start([agent("a", { timeout: 2, on_fail: "skip" }), { id: "g", type: "gate", ...gate }]);
-    const rows = await until(() => rowsOf(at.home), (all) => all.length >= 1 && alive(all[0]?.pid ?? 0));
-    pids.push(rows[0]?.pid ?? 0);
-    await until(async () => (await at.ok("status", run)) as Notes, (status) => status.atWork?.some(({ step, why }) => step === "a" && why !== "still being ended") === true);
-    if ("question" in gate) await until(() => driversOf(run), (drivers) => drivers.length === 0);
-    rmSync(join(at.home, "refuse-left"), { force: true });
-    const began = Date.now();
-    const stopped = await at.weef("stop", run);
-    assert.equal(stopped.code, 0, `${stopped.stderr}${JSON.stringify(stopped.out)}`);
-    assert.ok(Date.now() - began < 10_000, `stop waited ${String(Date.now() - began)} ms`);
-    assert.equal(alive(rows[0]?.pid ?? 0), false, `${JSON.stringify(gate)}: the stop left the command that could not be ended before`);
-    assert.equal((stopped.out as Notes).atWork, undefined, JSON.stringify(stopped.out));
-  }
-});
-
-test("a stop while an earlier pass hangs leaves the reason in every file and no driver behind", async (t) => {
-  const { at, pids } = leftBox(t, { LEFT_HANG: "1" });
-  scriptOf(at, {
-    "a#0": { waitsFor: "never", background: "exec sleep 301" },
-    "b#0": { waitsFor: "never", background: "exec sleep 302" },
-    "c#0": { says: { ok: true }, background: "exec sleep 303" },
-  });
-  const run = await at.start([agent("a", { timeout: 1, on_fail: "skip" }), agent("b", { timeout: 30 }), agent("c", { timeout: 30 })]);
-  const rows = await until(() => rowsOf(at.home), (all) => all.length >= 3 && all.every((row) => alive(row.pid)));
-  pids.push(...rows.map((row) => row.pid));
-  await until(async () => await at.ok("status", run), (status) => ["failed", "skipped"].includes(status.steps?.a?.state));
-  await sleep(2500);
-  const stopped = await at.weef("stop", run);
-  assert.equal(stopped.code, 0, `${stopped.stderr}${JSON.stringify(stopped.out)}`);
-  const named = (stopped.out as Notes).atWork;
-  assert.ok(Array.isArray(named) && named.length === 3 && named.every((note) => note.why !== ""), JSON.stringify(stopped.out));
-  await until(() => driversOf(run), (drivers) => drivers.length === 0);
-  const status = (await at.ok("status", run)) as Notes;
-  assert.ok(Array.isArray(status.atWork) && status.atWork.length === 3 && status.atWork.every((note) => note.why !== "still being ended" && /did not answer/u.test(note.why)), JSON.stringify(status.atWork));
-  for (const row of rows) {
-    const step = row.command.endsWith("301") ? "a" : row.command.endsWith("302") ? "b" : "c";
-    assert.ok(alive(row.pid), `${step}'s command was killed by a pass that hung`);
-    assert.ok(status.atWork.some((note) => note.step === step), `${step} is not named`);
-  }
-});
-
-test("a stop ends the commands of many agents that start theirs again, in one pass that waits for them", async (t) => {
-  const n = 12;
-  const { at, pids } = leftBox(t, {}, EACH);
-  const seats: Record<string, object> = {};
-  for (let i = 0; i < n; i += 1) seats[`f${String(i)}#0`] = { waitsFor: "never", background: `exec sleep ${String(400 + i)}`, restarts: `exec sleep ${String(500 + i)}`, restartsMs: 100 };
-  scriptOf(at, seats);
-  const nodes = Array.from({ length: n }, (_, i) => agent(`f${String(i)}`, { timeout: 30 }));
-  const run = String((await at.ok("run", at.graph(nodes, { concurrency: n }))).run);
-  const rows = await until(() => rowsOf(at.home), (all) => all.length >= n && all.every((row) => alive(row.pid)));
-  pids.push(...rows.map((row) => row.pid));
-  const stopped = await at.weef("stop", run);
-  assert.equal(stopped.code, 0, `${stopped.stderr}${JSON.stringify(stopped.out)}`);
-  assert.equal((stopped.out as Notes).atWork, undefined, JSON.stringify(stopped.out));
-  const after = rowsOf(at.home);
-  pids.push(...after.map((row) => row.pid));
-  assert.equal(after.filter((row) => alive(row.pid)).length, 0, "a command lives after the stop");
-  assert.equal(after.length, n, "a command was started again behind the pass");
-  assert.deepEqual(endsOf(at.home).map((one) => one.sessions.length), [n], "more than one pass, or not every session in it");
-  await sleep(300);
-  assert.equal(rowsOf(at.home).filter((row) => alive(row.pid)).length, 0, "a command came up after the stop reply");
-  assert.equal(((await at.ok("status", run)) as Notes).atWork, undefined);
-});
-
-test("a round cut before the harness named its session is ended in the session of the earlier round", async (t) => {
-  for (const how of ["kill", "limit", "amend"] as const) {
-    const { at, pids } = leftBox(t);
-    scriptOf(at, { "a#0": { calls: 1, says: { wrong: true }, background: "exec sleep 301", slowStart: 60000, backgroundOnce: true }, "b#0": { waitsFor: "never" } });
-    const retry = { transient: 0, bounded: 1 };
-    const schema = { type: "object", required: ["ok"], properties: { ok: { type: "boolean" } } };
-    const run = await at.start([agent("a", { retry, schema, ...(how === "limit" ? { timeout: 3 } : {}) }), agent("b", { timeout: 30 })]);
-    const rows = await until(() => rowsOf(at.home), (all) => all.length >= 1 && alive(all[0]?.pid ?? 0));
-    pids.push(rows[0]?.pid ?? 0);
-    await until(() => at.calls().filter((one) => one.key === "a#0"), (mine) => mine.length >= 2);
-    await sleep(300);
-    if (how === "limit") {
-      await until(async () => await at.ok("status", run), (status) => status.steps?.a?.state === "failed");
-    } else {
-      const reply = how === "kill" ? await at.weef("kill", run, "a") : await at.weef("amend", run, "--graph", at.graph([agent("b", { timeout: 30 })]), "--accept", "*");
-      assert.equal(reply.code, 0, `${how}: ${reply.stderr}${JSON.stringify(reply.out)}`);
-    }
-    await until(() => alive(rows[0]?.pid ?? 0), (is) => !is);
-    assert.equal(((await at.ok("status", run)) as Notes).atWork, undefined, how);
-  }
-});
-
-test("a session that the adapter gives no answer for is named, not taken as ended", async (t) => {
-  const { at, pids } = leftBox(t, {}, NOANSWER);
-  scriptOf(at, { "a#0": { waitsFor: "never", background: "exec sleep 301" } });
-  const run = await at.start([agent("a", { timeout: 30 })]);
-  const rows = await until(() => rowsOf(at.home), (all) => all.length >= 1 && alive(all[0]?.pid ?? 0));
-  pids.push(rows[0]?.pid ?? 0);
-  const stopped = await at.weef("stop", run);
-  assert.equal(stopped.code, 0, `${stopped.stderr}${JSON.stringify(stopped.out)}`);
-  const note = (stopped.out as Notes).atWork?.find((one) => one.step === "a");
-  assert.ok(note !== undefined && /gave no answer/u.test(note.why), JSON.stringify(stopped.out));
-  assert.ok(alive(rows[0]?.pid ?? 0));
-  const status = (await at.ok("status", run)) as Notes;
-  assert.ok(Array.isArray(status.atWork) && status.atWork.some((one) => one.step === "a" && one.why !== "still being ended"), JSON.stringify(status));
-});
-
-test("a stopped run ends each step once, and names only the exit handler when the harness is away at its end", async (t) => {
-  const { at, pids } = leftBox(t, {}, EACH);
-  scriptOf(at, {
-    "a#0": { says: { ok: true }, background: "exec sleep 301" },
-    "b#0": { waitsFor: "never", background: "exec sleep 302" },
-    "post#0": { waitsFor: "post", says: { ok: true } },
-  });
-  const run = String((await at.ok("run", at.graph([agent("a", { timeout: 30 }), agent("b", { timeout: 30 }), agent("post", { timeout: 30 })], { on_exit: "post" }))).run);
-  const rows = await until(() => rowsOf(at.home), (all) => all.length >= 2 && all.every((row) => alive(row.pid)));
-  pids.push(...rows.map((row) => row.pid));
-  await until(async () => await at.ok("status", run), (status) => status.steps?.a?.state === "done");
-  const stopped = await at.weef("stop", run);
-  assert.equal(stopped.code, 0, `${stopped.stderr}${JSON.stringify(stopped.out)}`);
-  assert.equal((stopped.out as Notes).atWork, undefined, JSON.stringify(stopped.out));
-  await until(() => rows.filter((row) => alive(row.pid)).length, (count) => count === 0);
-  writeFileSync(join(at.home, "refuse-left"), "");
-  writeFileSync(join(at.home, "post.go"), "");
+test("a driver that dies as it has stored a kill leaves it to the next one, also when the agents end by themselves", async (t) => {
+  const at = leaving(t, { "*": { waitsFor: "f", says: { ok: true }, leaves: 1 } });
+  const run = await at.start([agent("f", { goal: "Do {item}.", fanout: { items: ["w", "x", "y", "z"] } })]);
+  await until(() => at.left().length, (length) => length === 4);
+  at.die(run);
+  await at.quiet(run);
+  // The next driver stops in front of its second commit, which stores the kill. Nobody is there to start another one then.
+  const held = join(at.home, "held");
+  void at.weefAs({ BUN_OPTIONS: `--preload ${join(import.meta.dirname, "support/die-at-commit.mjs")}`, WEEF_DIE_AT: "2", WEEF_DIE_AFTER: "1", WEEF_HELD: held }, "kill", run, "f");
+  await until(() => existsSync(held), (is) => is);
+  for (const { pid, args } of look().procs) if (args.includes("kill") && args.includes(run)) process.kill(pid, "SIGKILL");
+  rmSync(held);
+  await at.quiet(run);
+  at.file("f.go", "");
+  await until(() => look().allIn(join(at.home, "runs", run, "rounds")), (agents) => agents.length === 0);
+  assert.equal(at.living().length, 4);
+  assert.deepEqual((await at.ok("tick")).started, [run]);
   await at.weef("wait", run);
-  const status = (await at.ok("status", run)) as Notes;
-  assert.deepEqual(status.atWork?.map((one) => one.step), ["post"], JSON.stringify(status));
-  assert.match(status.atWork?.[0]?.why ?? "", /refused/u);
-  assert.deepEqual(endsOf(at.home).map((one) => one.sessions.length), [2, 1], JSON.stringify(endsOf(at.home)));
+  assert.deepEqual([(await at.ok("status", run)).steps.f.state, at.living().length, await at.notes(run)], ["failed", 0, []]);
 });
 
-test("tick leaves a run that cannot be read to its owner, even when a round carries left", async (t) => {
-  const { at } = leftBox(t);
-  scriptOf(at, { "a#0": { says: { ok: true } } });
-  const run = await at.start([agent("a", { timeout: 30 })]);
+test("a slow harness is asked for the agent at work first and then for the newest, and holds up no stop", async (t) => {
+  const at = leaving(t, { "a#0": WAITS, "*": ENDS }, { LEFT_MS: "3500" });
+  const steps = ["b", "c", "d", "e"];
+  const run = await at.start([agent("a"), ...steps.map((id, nth) => agent(id, { after: steps.slice(Math.max(0, nth - 1), nth) }))]);
+  await until(async () => (await at.ok("status", run)).steps.e.state, (state) => state === "done");
+  const began = Date.now();
+  const { atWork } = await at.ok("stop", run);
+  assert.ok(Date.now() - began < 15_000, `the stop took ${String(Date.now() - began)} ms`);
+  assert.deepEqual(at.living().map(({ key }) => key), ["b#0", "c#0", "d#0"]);
+  assert.deepEqual((atWork as readonly Note[]).map(({ step, why }) => [step, why]).sort(), ["b", "c", "d"].map((id) => [id, "the harness did not get to it"]));
+});
+
+test("a harness that never answers, or not for a session, is named with every step, and no driver stays for it", async (t) => {
+  await Promise.all((["hang", "nothing"] as const).map(async (says) => {
+    const at = leaving(t, { "a#0": WAITS, "b#0": ENDS });
+    at.says(says);
+    const run = await at.start([agent("a"), agent("b")]);
+    await Promise.all([at.has("a#0"), until(async () => (await at.ok("status", run)).steps.b.state, (state) => state === "done")]);
+    const began = Date.now();
+    const { atWork } = await at.ok("stop", run);
+    assert.ok(Date.now() - began < 15_000, `the stop took ${String(Date.now() - began)} ms`);
+    const why = says === "hang" ? "the harness did not answer in 10 seconds" : "the harness gave no answer";
+    assert.deepEqual([...atWork as readonly Note[]].sort((one, other) => one.step.localeCompare(other.step)), [{ step: "a", why }, { step: "b", why }]);
+    assert.deepEqual(await at.notes(run), atWork);
+    await at.quiet(run);
+  }));
+});
+
+test("an agent that was cut off at its time limit is asked again once what it left is gone, or after ten seconds", async (t) => {
+  await Promise.all(([undefined, "hang"] as const).map(async (says) => {
+    // Longer than the pause before the next try.
+    const at = leaving(t, { "a#0": { ...WAITS, calls: 1 } }, { LEFT_MS: "7000" });
+    at.says(says);
+    const run = await at.start([agent("a", { timeout: 2, retry: { transient: 0, bounded: 1 } })]);
+    await at.has("a#0");
+    const [first] = at.left();
+    const began = Date.now();
+    at.file("script.json", { "a#0": ENDS });
+    await until(async () => (await at.ok("status", run)).steps.a.retryAtMs, (retryAtMs) => retryAtMs !== undefined);
+    await sleep(4000);
+    await until(at.calls, (calls) => calls.length === 2);
+    assert.equal(lives(first?.pid ?? 0), says === "hang", "the next prompt went out first");
+    assert.ok(Date.now() - began < 16_000, `it was asked again after ${String(Date.now() - began)} ms`);
+    at.says();
+    assert.equal((await at.ok("wait", run)).status, "done");
+    assert.deepEqual(at.living().map(({ pid }) => pid), at.left().slice(1).map(({ pid }) => pid), "what it left the second time is its own");
+  }));
+});
+
+test("an end that was refused is tried again as its run ends, then by each tick, and after a day for the last time", async (t) => {
+  const at = leaving(t, { "a#0": WAITS, "b#0": { waitsFor: "b", says: { ok: true } } });
+  const nodes = [agent("a", { timeout: 1, on_fail: "skip" }), agent("b")];
+  const refused = async (): Promise<string> => {
+    at.says("no");
+    rmSync(join(at.home, "b.go"), { force: true });
+    const run = await at.start(nodes);
+    assert.match((await until(() => at.notes(run), ([note]) => note !== undefined && note.why !== "still being ended"))[0]?.why ?? "", /refused/u);
+    return run;
+  };
+  const back = await refused();
+  at.says();
+  at.file("b.go", "");
+  await at.ok("wait", back);
+  assert.deepEqual([at.living().length, await at.notes(back), (await at.ok("tick")).started], [0, [], []]);
+
+  const run = await refused();
+  at.file("b.go", "");
   await at.ok("wait", run);
-  const rounds = join(at.home, "runs", run, "rounds");
-  for (const name of readdirSync(rounds)) writeFileSync(join(rounds, name, "left"), "");
+  const calls = at.asked().length;
+  assert.deepEqual((await at.ok("tick")).started, [run]);
+  await at.quiet(run);
+  assert.equal(at.asked().length, calls + 1);
+  assert.deepEqual(await at.notes(run), [{ step: "a", why: "the harness refused to end it" }]);
   const db = new DatabaseSync(join(at.home, "runs", run, "run.sqlite"), { timeout: 10_000 });
-  try {
-    db.exec("BEGIN IMMEDIATE");
-    db.prepare("UPDATE run SET document = ?").run(JSON.stringify({ v: STORED_VERSION }));
-    db.exec("COMMIT");
-  } finally {
-    db.close();
-  }
-  const tick = await at.weef("tick");
-  assert.equal(tick.code, 0, `${tick.stderr}${JSON.stringify(tick.out)}`);
-  assert.deepEqual(tick.out.started, []);
+  db.exec("UPDATE run SET document = json_set(document, '$.endedAtMs', json_extract(document, '$.endedAtMs') - 86400000)");
+  db.close();
+  assert.deepEqual((await at.ok("tick")).started, [run]);
+  await at.quiet(run);
+  assert.match((await at.notes(run))[0]?.why ?? "", /given up.*may still run.*refused/u);
+  assert.deepEqual((await at.ok("tick")).started, []);
+});
+
+test("a run whose rounds cannot be read costs no other run its tick", async (t) => {
+  const at = leaving(t, { "*": { waitsFor: "a", says: { ok: true } } });
+  const [broken, lost] = [await at.start([agent("a")]), await at.start([agent("a")])];
+  await until(() => at.calls().length, (length) => length === 2);
+  at.die(lost);
+  await at.quiet(lost);
+  at.file("a.go", "");
+  await at.ok("wait", broken);
+  await at.quiet(broken);
+  const rounds = join(at.home, "runs", broken, "rounds");
+  renameSync(rounds, `${rounds}.away`);
+  writeFileSync(rounds, "");
+  assert.deepEqual((await at.ok("tick")).started, [lost]);
+  assert.equal((await at.ok("status", broken)).status, "done");
+});
+
+test("an exit handler keeps what it left until it is through, and then only that is asked for", async (t) => {
+  const at = leaving(t, { "a#0": ENDS, "b#0": WAITS, "post#0": { waitsFor: "post", says: { ok: true }, leaves: 1 } });
+  const run = String((await at.ok("run", at.graph([agent("a"), agent("b"), agent("post")], { on_exit: "post" }))).run);
+  await Promise.all([at.has("b#0"), until(async () => (await at.ok("status", run)).steps.a.state, (state) => state === "done")]);
+  assert.equal((await at.ok("stop", run)).atWork, undefined);
+  await at.has("post#0");
+  assert.deepEqual(at.living().map(({ key }) => key), ["post#0"]);
+  at.says("no");
+  at.file("post.go", "");
+  await at.weef("wait", run);
+  assert.deepEqual((await at.notes(run)).map(({ step }) => step), ["post"]);
+  assert.deepEqual(at.asked().map((sessions) => sessions.length), [2, 1]);
+});
+
+test("an agent that is cut off before it has named its session is ended in the one it was asked again in", async (t) => {
+  const at = leaving(t, { "a#0": { calls: 1, says: { wrong: true }, leaves: 1, hangsAgain: true } });
+  const run = await at.start([agent("a", { retry: { transient: 0, bounded: 1 }, schema: { type: "object", required: ["ok"], properties: { ok: { type: "boolean" } } } })]);
+  await until(() => at.calls().length, (length) => length === 2);
+  assert.equal((await at.ok("kill", run, "a")).atWork, undefined);
+  assert.equal(at.living().length, 0);
 });

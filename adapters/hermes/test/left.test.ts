@@ -1,7 +1,7 @@
-// What a round of Hermes left in the background: ended when weef stops or cuts it, kept when it ends by itself, and never
-// asked of the gateway for an ordinary step. `endLeft` resumes a session before it asks for its processes.
+// What an agent left in the background of its session: the gateway ends it when weef cuts the agent off or stops the run, or the reply
+// and `status` name the step and say why not. Of a session that somebody went on in, and of any other, it ends nothing.
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -10,277 +10,109 @@ import { agent, home, verdict } from "./home.ts";
 import { logOf, lives, waits } from "./support.ts";
 import { standinGateway } from "./standin/gateway.ts";
 
-const OTHER = "local-other-session";
+type Note = { readonly step: string; readonly why: string };
 
-/** The session that the stand-in logged for a key. */
-async function sessionOf(script: string, key: string): Promise<string> {
-  for (let tries = 0; tries < 400; tries += 1) {
-    const session = logOf(script).find((call) => call.key === key)?.session;
-    if (session !== undefined) return session;
-    await sleep(25);
-  }
-  assert.fail(`no session was logged for ${key}`);
-  return "";
-}
-
-const lines = (file: string): number => existsSync(file) ? readFileSync(file, "utf8").split("\n").filter((line) => line !== "").length : 0;
-const writer = (file: string): string => `while :; do echo x >> ${JSON.stringify(file)}; sleep 0.05; done`;
-
-async function grows(file: string): Promise<number> {
-  for (let tries = 0; tries < 200; tries += 1) {
-    const count = lines(file);
-    if (count > 0) return count;
-    await sleep(25);
-  }
-  assert.fail(`no writer wrote ${file}`);
-  return 0;
-}
-
-async function gone(pid: number): Promise<void> {
-  for (let tries = 0; tries < 600; tries += 1) {
-    if (!lives(pid)) return;
-    await sleep(25);
-  }
-  assert.fail(`process ${String(pid)} still lives`);
-}
-
-type Notes = { readonly atWork?: readonly { readonly step: string; readonly why: string }[] };
-
-function withGateway(t: TestContext, nodes: readonly object[], agents: Readonly<Record<string, unknown>>, root: object = {}) {
-  const at = home(nodes, agents, root);
-  const gateway = standinGateway(at.script, String(at.env["HERMES_HOME"]));
-  t.after(() => { gateway.down(); });
-  return { ...at, gateway };
-}
-
-/** Points the adapter at this home's stand-in `hermes` and gateway script while the test runs. */
-function talkedTo(t: TestContext, at: ReturnType<typeof withGateway>) {
-  const old = { bin: process.env["WEEF_HERMES_BIN"], standin: process.env["WEEF_STANDIN"] };
-  process.env["WEEF_HERMES_BIN"] = String(at.env["WEEF_HERMES_BIN"]);
-  process.env["WEEF_STANDIN"] = String(at.env["WEEF_STANDIN"]);
+async function leaving(t: TestContext, nodes: readonly object[], agents: Readonly<Record<string, unknown>>) {
+  const at = home(nodes, agents);
+  const gateway = standinGateway(at.script, at.dir);
+  await gateway.up();
   t.after(() => {
-    if (old.bin === undefined) delete process.env["WEEF_HERMES_BIN"]; else process.env["WEEF_HERMES_BIN"] = old.bin;
-    if (old.standin === undefined) delete process.env["WEEF_STANDIN"]; else process.env["WEEF_STANDIN"] = old.standin;
+    gateway.down();
+    for (const { pid } of gateway.left) try { process.kill(-pid, "SIGKILL"); } catch { /* It is gone. */ }
   });
+  return {
+    ...at, gateway,
+    sessionOf: (id: string): string => logOf(at.script).find(({ key }) => key === `${id}#0`)?.session ?? assert.fail(`${id} was never started`),
+    stop: async (run: string): Promise<readonly Note[]> => {
+      const { code, no, out } = await at.say("stop", run);
+      assert.equal(code, 0, no);
+      assert.deepEqual((await at.say("status", run)).out["atWork"], out["atWork"]);
+      return (out["atWork"] ?? []) as readonly Note[];
+    },
+  };
+}
+/** What was killed a moment ago may have yet to go. */
+async function areGone(...pids: readonly number[]): Promise<void> {
+  for (let tries = 0; pids.some(lives); tries += 1) { assert.ok(tries < 40, "it lives"); await sleep(25); }
 }
 
-/** A profile home with a config, as Hermes needs to start an agent in one. */
-function profileHome(dir: string): void {
-  const at = join(dir, "profiles", "work");
-  mkdirSync(at, { recursive: true });
-  writeFileSync(join(at, "config.yaml"), "");
-  writeFileSync(join(at, "workflow_team.json"), JSON.stringify({ accept_from: ["default"] }));
-}
-
-/** A run at work, its first session, and real background writers of it and of another session of the same server. */
-async function twoSessions(at: ReturnType<typeof withGateway>, run: string, dir: string) {
-  await at.gateway.up();
-  await at.until(run, ({ a }) => a?.state === "running");
-  const session = await sessionOf(at.script, "a#0");
-  const mine = join(dir, "mine.log");
-  const other = join(dir, "other.log");
-  const one = at.gateway.background(session, writer(mine));
-  const two = at.gateway.background(OTHER, writer(other));
-  await Promise.all([grows(mine), grows(other)]);
-  return { session, mine, other, one, two, cleanup: () => { for (const pid of [one.pid, two.pid]) { try { process.kill(-pid, "SIGKILL"); } catch { /* gone */ } } } };
-}
-
-test("endLeft resumes a session, ends what it left over one connection, and leaves another session's command", async (t) => {
-  const at = withGateway(t, [agent("a"), agent("b")], { a: waits("a"), b: { answer: { ok: true } } });
-  talkedTo(t, at);
+test("a stop ends what its agents left in all of their sessions, and nothing that somebody started later or elsewhere", async (t) => {
+  const at = await leaving(t, [agent("a"), agent("b")], { a: waits("a"), b: waits("b") });
   const run = await at.start();
-  const { session, one, two, cleanup } = await twoSessions(at, run, at.dir);
-  t.after(cleanup);
-  const other = await sessionOf(at.script, "b#0");
-  const talk = hermes.talk;
-  assert.ok(talk?.endLeft !== undefined);
-  const before = at.gateway.connections();
-  const answers = await talk.endLeft([{ id: session, home: at.dir }, { id: other, home: at.dir }], () => true);
-  assert.equal(at.gateway.connections(), before + 1, "more than one connection for the sessions of one home");
-  assert.deepEqual(answers, [{ session }, { session: other }]);
-  assert.ok(at.gateway.calls.indexOf("session.resume") >= 0 && at.gateway.calls.indexOf("session.resume") < at.gateway.calls.indexOf("process.list"), at.gateway.calls.join(","));
-  await gone(one.pid);
-  assert.ok(lives(two.pid), "another session's command was ended too");
-  assert.ok(!at.gateway.calls.includes("process.stop"));
-  await at.say("stop", run);
-  assert.equal(verdict(await at.status(run, "wait")), "stopped");
-});
-
-test("endLeft asks for the session that Hermes resumed, when a compaction went on in a new one", async (t) => {
-  const at = withGateway(t, [agent("a")], {});
-  talkedTo(t, at);
-  await at.gateway.up();
-  at.gateway.chat("local-old", false);
-  at.gateway.chat("local-next", false);
-  at.gateway.goesOn("local-old", "local-next");
-  const { pid } = at.gateway.background("local-next", "exec sleep 301");
-  t.after(() => { try { process.kill(-pid, "SIGKILL"); } catch { /* gone */ } });
-  assert.deepEqual(await hermes.talk?.endLeft?.([{ id: "local-old", home: at.dir }], (id) => id === "local-old"), [{ session: "local-old" }]);
-  await gone(pid);
-});
-
-test("stop ends the background command of the stopped session, and another session's lives on", async (t) => {
-  const at = withGateway(t, [agent("a")], { a: waits("a") });
-  const run = await at.start();
-  const { other, one, two, cleanup } = await twoSessions(at, run, at.dir);
-  t.after(cleanup);
-  const stopped = await at.say("stop", run);
-  assert.equal(stopped.code, 0, stopped.no);
-  assert.equal(verdict(await at.status(run, "wait")), "stopped");
-  await gone(one.pid);
-  assert.ok(lives(two.pid), "the other session's command was ended too");
-  const before = lines(other);
-  await sleep(200);
-  assert.ok(lines(other) > before, "the other session's command stopped writing");
-  assert.ok(!at.gateway.calls.includes("process.stop"), "the adapter never calls process.stop");
-  assert.ok(at.gateway.calls.includes("process.list") && at.gateway.calls.includes("process.kill"), at.gateway.calls.join(","));
-  assert.equal((stopped.out as Notes).atWork, undefined, JSON.stringify(stopped.out));
-});
-
-test("a time limit ends the agent and its background command", async (t) => {
-  const at = withGateway(t, [agent("a", { timeout: 2 })], { a: waits("never", { answer: { ok: true } }) });
-  const run = await at.start();
-  const { other, one, two, cleanup } = await twoSessions(at, run, at.dir);
-  t.after(cleanup);
-  await at.status(run, "wait");
-  await gone(one.pid);
-  assert.ok(lives(two.pid));
-  const before = lines(other);
-  await sleep(200);
-  assert.ok(lines(other) > before);
-});
-
-test("a step that ends by itself keeps what it left, and nobody asks the gateway", async (t) => {
-  const at = withGateway(t, [agent("a")], { a: waits("a") }, { name: "left" });
-  const run = await at.start();
-  await at.gateway.up();
-  await at.until(run, ({ a }) => a?.state === "running");
-  const session = await sessionOf(at.script, "a#0");
-  const file = join(at.dir, "kept.log");
-  const bg = at.gateway.background(session, writer(file));
-  t.after(() => { try { process.kill(-bg.pid, "SIGKILL"); } catch { /* gone */ } });
-  await grows(file);
+  await at.starts(2);
+  at.gateway.chat("local-mine", false);
+  const mine = [at.gateway.leave(at.sessionOf("a")), at.gateway.leave(at.sessionOf("b"))];
+  const other = at.gateway.leave("local-mine");
   at.letGo("a");
-  assert.equal(verdict(await at.status(run, "wait")), "done");
-  assert.ok(lives(bg.pid), "the command did not live on");
-  assert.ok(!at.gateway.calls.includes("process.list") && !at.gateway.calls.includes("process.kill"), at.gateway.calls.join(","));
-  assert.equal(((await at.say("status", run)).out as Notes).atWork, undefined);
+  await at.until(run, ({ a }) => a?.state === "done");
+  assert.deepEqual(at.gateway.calls, [], "the gateway was asked for a step that ended by itself");
+  const server = at.gateway.leave(at.sessionOf("a"));
+  assert.deepEqual(await at.stop(run), []);
+  await areGone(...mine.map(({ pid }) => pid));
+  assert.ok(lives(other.pid) && lives(server.pid));
 });
 
-test("a gateway that is away or refuses still lets stop end the run, and says what could not be ended", async (t) => {
-  for (const mode of ["away", "refuse"] as const) {
-    const at = withGateway(t, [agent("a")], { a: waits("a") });
-    await at.gateway.up();
-    if (mode === "away") at.gateway.down(); else at.gateway.refuse("process.list", "denied");
+test("a gateway that is away, refuses, or hangs half way holds up no stop, and the steps that it did not get to are named", async (t) => {
+  await Promise.all((["away", "refuses", "hangs"] as const).map(async (what) => {
+    const at = await leaving(t, [agent("a"), agent("b")], { a: waits("a"), b: waits("b") });
+    // Finding the gateway takes two of the ten seconds.
+    const slow = join(at.dir, "slow-hermes");
+    writeFileSync(slow, `#!/bin/sh\n[ "$1" = gateway ] && sleep 2\nexec '${String(at.env["WEEF_HERMES_BIN"])}' "$@"\n`, { mode: 0o755 });
+    Object.assign(at.env, { WEEF_HERMES_BIN: slow });
     const run = await at.start();
-    await at.until(run, ({ a }) => a?.state === "running");
-    const session = await sessionOf(at.script, "a#0");
-    const file = join(at.dir, `${mode}.log`);
-    const bg = at.gateway.background(session, writer(file));
-    t.after(() => { try { process.kill(-bg.pid, "SIGKILL"); } catch { /* gone */ } });
-    await grows(file);
-    const stopped = await at.say("stop", run);
-    assert.equal(stopped.code, 0, `${mode}: ${stopped.no}`);
-    assert.equal(verdict(await at.status(run, "wait")), "stopped");
-    const atWork = (stopped.out as Notes).atWork;
-    assert.ok(Array.isArray(atWork) && atWork.length > 0, `${mode}: ${JSON.stringify(stopped.out)}`);
-    assert.equal(atWork[0]?.step, "a");
-    assert.match(atWork[0]?.why ?? "", /gateway|attach|absent|denied/iu);
-    const status = (await at.say("status", run)).out as Notes;
-    assert.ok(Array.isArray(status.atWork) && status.atWork.length > 0, `${mode}: status does not say`);
+    await at.starts(2);
+    const [a, b] = [at.gateway.leave(at.sessionOf("a")), at.gateway.leave(at.sessionOf("b"))];
+    if (what === "away") at.gateway.down();
+    if (what === "refuses") at.gateway.refuse("process.kill", "denied");
+    if (what === "hangs") at.gateway.after = (method) => { at.gateway.slow = method === "process.kill"; };
+    const began = Date.now();
+    const notes = await at.stop(run);
+    at.gateway.slow = false;
+    assert.ok(Date.now() - began < 15_000, `the stop took ${String(Date.now() - began)} ms`);
+    // The agent that was started last is asked for first.
+    const [first, last] = at.sessionOf("a") === logOf(at.script)[0]?.session ? [a, b] : [b, a];
+    assert.equal(lives(first.pid), true);
+    assert.equal(lives(last.pid), what !== "hangs");
+    assert.equal(notes.length, what === "hangs" ? 1 : 2, JSON.stringify(notes));
+    for (const { why } of notes) assert.match(why, { away: /gateway absent|no gateway/iu, refuses: /^could not end 1 of its commands: proc_\w+ \(sleep 300\): denied$/u, hangs: /did not answer in 9 s/u }[what]);
+  }));
+});
+
+test("a stop names only the step of a profile whose gateway is away", async (t) => {
+  const at = await leaving(t, [agent("a"), agent("b", { profile: "work" })], { a: waits("a"), b: waits("b") });
+  const profile = join(at.dir, "profiles", "work");
+  mkdirSync(profile, { recursive: true });
+  writeFileSync(join(profile, "config.yaml"), "");
+  writeFileSync(join(profile, "workflow_team.json"), JSON.stringify({ accept_from: ["default"] }));
+  const run = await at.start();
+  await at.starts(2);
+  const { pid } = at.gateway.leave(at.sessionOf("a"));
+  assert.deepEqual((await at.stop(run)).map(({ step }) => step), ["b"]);
+  await areGone(pid);
+  assert.equal(verdict(await at.status(run)), "stopped");
+});
+
+test("one command or session that cannot be ended keeps no other from it, and what is gone is no failure", async (t) => {
+  const at = await leaving(t, [agent("a")], {});
+  for (const name of ["WEEF_HERMES_BIN", "WEEF_STANDIN"]) {
+    const was = process.env[name];
+    process.env[name] = String(at.env[name]);
+    t.after(() => { if (was === undefined) delete process.env[name]; else process.env[name] = was; });
   }
-});
-
-test("endLeft leaves a session alone when mayEnd says it may not be ended", async (t) => {
-  const at = withGateway(t, [agent("a")], { a: waits("a") });
-  talkedTo(t, at);
-  const run = await at.start();
-  const { session, one, cleanup } = await twoSessions(at, run, at.dir);
-  t.after(cleanup);
-  const talk = hermes.talk;
-  assert.ok(talk?.endLeft !== undefined);
-  const before = at.gateway.calls.length;
-  const answers = await talk.endLeft([{ id: session, home: at.dir }], () => false);
-  assert.deepEqual(answers, [{ session }]);
-  assert.ok(lives(one.pid), "endLeft killed a session that may not be ended");
-  assert.ok(!at.gateway.calls.slice(before).includes("process.kill"), at.gateway.calls.join(","));
-  await at.say("stop", run);
-  assert.equal(verdict(await at.status(run, "wait")), "stopped");
-  await gone(one.pid);
-});
-
-test("endLeft ends the sessions of the home that answers, in either order, and names only the home that is away", async (t) => {
-  const at = withGateway(t, [agent("a"), agent("b", { profile: "work" })], { a: waits("a"), b: waits("b") });
-  profileHome(at.dir);
-  talkedTo(t, at);
-  await at.gateway.up();
-  const run = await at.start();
-  await at.starts(2);
-  const sessionA = await sessionOf(at.script, "a#0");
-  const sessionB = await sessionOf(at.script, "b#0");
-  const talk = hermes.talk;
-  assert.ok(talk?.endLeft !== undefined);
-  const here = { id: sessionA, home: at.dir };
-  const away = { id: sessionB, home: at.dir, profile: "work" };
-  for (const awayFirst of [true, false]) {
-    const file = join(at.dir, `mine-${String(awayFirst)}.log`);
-    const bg = at.gateway.background(sessionA, writer(file));
-    t.after(() => { try { process.kill(-bg.pid, "SIGKILL"); } catch { /* gone */ } });
-    await grows(file);
-    const answers = await talk.endLeft(awayFirst ? [away, here] : [here, away], () => true);
-    assert.equal(answers.length, 2, JSON.stringify(answers));
-    assert.equal(answers.find((one) => one.session === sessionA)?.why, undefined, JSON.stringify(answers));
-    assert.match(answers.find((one) => one.session === sessionB)?.why ?? "", /gateway|inaccessible|mismatch/iu, JSON.stringify(answers));
-    await gone(bg.pid);
-  }
-  await at.say("stop", run);
-  assert.equal(verdict(await at.status(run, "wait")), "stopped");
-});
-
-test("a stop names only the step of a profile whose gateway is away, and ends the other home's command", async (t) => {
-  const at = withGateway(t, [agent("a"), agent("b", { profile: "work" })], { a: waits("a"), b: waits("b") });
-  profileHome(at.dir);
-  await at.gateway.up();
-  const run = await at.start();
-  await at.starts(2);
-  const session = await sessionOf(at.script, "a#0");
-  const file = join(at.dir, "mine.log");
-  const bg = at.gateway.background(session, writer(file));
-  t.after(() => { try { process.kill(-bg.pid, "SIGKILL"); } catch { /* gone */ } });
-  await grows(file);
-  const stopped = await at.say("stop", run);
-  assert.equal(stopped.code, 0, stopped.no);
-  assert.equal(verdict(await at.status(run, "wait")), "stopped");
-  await gone(bg.pid);
-  const atWork = (stopped.out as Notes).atWork;
-  assert.ok(Array.isArray(atWork), JSON.stringify(stopped.out));
-  assert.deepEqual(atWork.map((one) => one.step), ["b"], JSON.stringify(atWork));
-  assert.match(atWork[0]?.why ?? "", /gateway|inaccessible|mismatch/iu);
-  const detail = (await at.say("status", run, "--detail")).out as Notes;
-  assert.ok(Array.isArray(detail.atWork) && detail.atWork.some((one) => one.step === "b" && one.why !== ""), JSON.stringify(detail.atWork));
-});
-
-test("a gateway that hangs after ending one session names only the other, also when attach took two seconds", async (t) => {
-  const at = withGateway(t, [agent("a"), agent("b")], { a: waits("a"), b: waits("b") });
-  await at.gateway.up();
-  const slow = join(at.dir, "slow-hermes");
-  writeFileSync(slow, `#!/bin/sh\n[ "$1" = gateway ] && sleep 2\nexec '${String(at.env["WEEF_HERMES_BIN"])}' "$@"\n`);
-  chmodSync(slow, 0o755);
-  (at.env as unknown as Record<string, string>)["WEEF_HERMES_BIN"] = slow;
-  const run = await at.start();
-  await at.starts(2);
-  const sessionOf = (key: string): string => logOf(at.script).find((call) => call.key === key)?.session ?? "";
-  const one = at.gateway.background(sessionOf("a#0"), "exec sleep 300");
-  const two = at.gateway.background(sessionOf("b#0"), "exec sleep 301");
-  t.after(() => { for (const pid of [one.pid, two.pid]) { try { process.kill(-pid, "SIGKILL"); } catch { /* gone */ } } });
-  at.gateway.after = (method) => { if (method === "process.kill") at.gateway.slow = true; };
-  const began = Date.now();
-  const stopped = await at.say("stop", run);
-  at.gateway.slow = false;
-  assert.equal(stopped.code, 0, stopped.no);
-  assert.ok(Date.now() - began < 15_000, `stop waited ${String(Date.now() - began)} ms`);
-  const atWork = (stopped.out as Notes).atWork;
-  assert.deepEqual(atWork?.map((item) => item.step), ["b"], JSON.stringify(stopped.out));
-  assert.match(atWork?.[0]?.why ?? "", /did not answer in 9 s/u);
-  await gone(one.pid);
+  const { gateway } = at;
+  for (const id of ["old", "next", "two"]) gateway.chat(id, false);
+  gateway.goesOn("old", "next");
+  const gone = gateway.leave("next");
+  const undated = [gateway.leave("next", { started_epoch: null }), gateway.leave("next", { started_epoch: 0 })];
+  const ended = [gateway.leave("next"), gateway.leave("two")];
+  // It ends by itself between the list and the kill.
+  gateway.after = (method) => { if (method === "process.list") gateway.left.delete(gone); };
+  const beforeMs = Date.now() + 1000;
+  const answers = await hermes.talk.endLeft(["old", "deleted", "two"].map((id) => ({ id, home: at.dir, beforeMs })));
+  process.kill(-gone.pid, "SIGKILL");
+  await areGone(...ended.map(({ pid }) => pid));
+  assert.ok(undated.every(({ pid }) => lives(pid)));
+  assert.deepEqual(answers.map(({ session }) => session), ["old", "deleted", "two"]);
+  assert.match(answers[0]?.why ?? "", /^could not end 2 of its commands: proc_\w+ \(sleep 300\): Hermes does not say when it was started.*; proc_/u);
+  assert.deepEqual([answers[1]?.why, answers[2]?.why, gateway.clients()], [undefined, undefined, 1]);
 });

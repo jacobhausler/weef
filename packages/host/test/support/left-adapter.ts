@@ -1,42 +1,36 @@
-// The talker as a harness that ends what a session left running in the background: one JSON line in its home for each
-// process, which `endLeft` kills unless `refuse-left` is there. LEFT_HANG and LEFT_MS hold or slow it for a test.
-import { existsSync, readFileSync } from "node:fs";
+// The talker as a harness that keeps the background commands of its sessions, a line for each in `background.jsonl`, and ends them
+// for one session after the other: LEFT_MS says how long each takes it, and it stops after nine seconds. Each call is a line in `ends.jsonl`.
+// The file `left-says` makes it refuse (`no`), answer for no session (`nothing`) or never (`hang`).
+import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { Adapter, Session } from "../../src/adapter.ts";
-import { look } from "../../src/processes.ts";
+import { setTimeout as sleep } from "node:timers/promises";
+import type { Adapter } from "../../src/adapter.ts";
+import { killGroup } from "../../src/processes.ts";
 import talker from "./talker-adapter.ts";
 
-type Background = { readonly session: string; readonly command: string; readonly process: string; readonly pid: number };
-const alive = (pid: number): boolean => look().startOf(pid) !== undefined;
-const leftOf = (to: Session): readonly Background[] => {
-  const file = join(to.home ?? "", "background.jsonl");
-  if (!existsSync(file)) return [];
-  return readFileSync(file, "utf8").trim().split("\n").filter((line) => line !== "").map((line) => JSON.parse(line) as Background)
-    .filter((row) => row.session === to.id && alive(row.pid));
-};
-const slowed = async (): Promise<void> => {
-  if (process.env["LEFT_HANG"] === "1") await new Promise<never>(() => {});
-  const ms = Number(process.env["LEFT_MS"] ?? "0");
-  if (ms > 0) await new Promise((done) => setTimeout(done, ms));
-};
+export type Row = { readonly run: string; readonly key: string; readonly session: string; readonly pid: number; readonly sinceMs: number };
+export const rowsIn = (home: string): readonly Row[] => existsSync(join(home, "background.jsonl"))
+  ? readFileSync(join(home, "background.jsonl"), "utf8").split("\n").filter((line) => line !== "").map((line) => JSON.parse(line) as Row) : [];
 
 export default {
   ...talker,
-  name: "left",
   talk: {
     ...talker.talk,
-    endLeft: async (sessions, mayEnd) => {
-      await slowed();
-      return sessions.map((to) => {
-        if (existsSync(join(to.home ?? "", "refuse-left"))) return { session: to.id, why: "the harness refused to end it" };
-        const failed: string[] = [];
-        for (const row of mayEnd(to.id) ? leftOf(to) : []) {
-          try { process.kill(-row.pid, "SIGKILL"); } catch {
-            try { process.kill(row.pid, "SIGKILL"); } catch { failed.push(row.process); }
-          }
-        }
-        return failed.length === 0 ? { session: to.id } : { session: to.id, why: `could not end ${failed.join(", ")}` };
-      });
+    endLeft: async (sessions) => {
+      const home = sessions[0]?.home ?? "";
+      const end = Date.now() + 9000;
+      appendFileSync(join(home, "ends.jsonl"), `${JSON.stringify(sessions.map(({ id }) => id))}\n`);
+      const says = existsSync(join(home, "left-says")) ? readFileSync(join(home, "left-says"), "utf8") : "";
+      if (says === "hang") await new Promise<never>(() => {});
+      if (says === "nothing") return [];
+      const answers: { readonly session: string; readonly why?: string }[] = [];
+      for (const { id, beforeMs } of sessions) {
+        await sleep(Math.min(Number(process.env["LEFT_MS"] ?? 0), Math.max(0, end - Date.now())));
+        if (says === "no" || Date.now() >= end) { answers.push({ session: id, why: says === "no" ? "the harness refused to end it" : "the harness did not get to it" }); continue; }
+        for (const { pid, sinceMs, session } of rowsIn(home)) if (session === id && sinceMs <= beforeMs) killGroup(pid);
+        answers.push({ session: id });
+      }
+      return answers;
     },
   },
 } satisfies Adapter;

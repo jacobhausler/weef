@@ -1,7 +1,7 @@
 // A gateway of Hermes as far as the adapter talks to one, in the test's own process: a fresh ticket per connection, no
 // `Origin`, a session resumed before its prompt, and one prompt for each `input_id`.
-import { spawn, type ChildProcess } from "node:child_process";
-import { createHash } from "node:crypto";
+import { spawn } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -16,15 +16,21 @@ type Fields = Record<string, unknown>;
 type Chat = { running: boolean; generation: number };
 /** One prompt that a session took. */
 export type Heard = { readonly session: string; readonly id: string; readonly text: string };
-type Background = { readonly process: string; readonly session: string; readonly command: string; readonly sinceEpoch: number; readonly child: ChildProcess; exited: boolean };
+/** A command in the background of a session, as `process.list` shows it beside its `pid`. */
+type Left = { readonly session: string; readonly pid: number; readonly row: Fields };
 
 export type StandinGateway = {
   readonly up: () => Promise<void>;
   readonly down: () => void;
   /** Makes a session, or changes whether it is in a turn. */
   readonly chat: (id: string, running: boolean) => void;
-  /** A compaction that went on in a new session: who resumes the old one is given the new one, which has its processes. */
+  /** A compaction that went on in a new session: who resumes the old one is given the new one, which has its commands. */
   readonly goesOn: (old: string, next: string) => void;
+  /** Leaves a command in the background of a session, with its row as it is but for `more`. */
+  readonly leave: (session: string, more?: Fields) => Left;
+  readonly left: Set<Left>;
+  /** How many clients have connected. */
+  readonly clients: () => number;
   /** The prompts the sessions took, each once. */
   readonly heard: readonly Heard[];
   /** Every `prompt.submit` that came, by its `input_id`: one that comes twice is taken once. */
@@ -35,15 +41,11 @@ export type StandinGateway = {
   readonly steered: readonly { readonly session: string; readonly text: string }[];
   /** Refuses a method with this word, until it is undefined again. */
   readonly refuse: (method: string, reason: string | undefined) => void;
-  /** Starts a command in the background of a session, as the terminal tool does, and owns it there. */
-  readonly background: (session: string, command: string) => { readonly process: string; readonly pid: number };
-  /** How many connections the server has accepted. */
-  readonly connections: () => number;
   /** Answers no `prompt.submit`, though it takes the prompt. */
   mute: boolean;
   /** It answers nothing while it is. */
   slow: boolean;
-  /** Called after each answer has been sent, to make the next one hang or refuse. */
+  /** Is told each method that it has answered. */
   after?: (method: string) => void;
 };
 
@@ -52,13 +54,12 @@ export function standinGateway(script: string, home: string): StandinGateway {
   const file = `${script}.gateway`;
   const chats = new Map<string, Chat>();
   const tips = new Map<string, string>();
+  const left = new Set<Left>();
   const refused = new Map<string, string>();
   const heard: Heard[] = [];
   const submits: string[] = [];
   const calls: string[] = [];
   const steered: { session: string; text: string }[] = [];
-  const backgrounds = new Map<string, Background>();
-  let accepted = 0;
   const tickets = new Set<string>();
   const open = new Set<Duplex>();
   let server: Server | undefined;
@@ -74,8 +75,7 @@ export function standinGateway(script: string, home: string): StandinGateway {
     calls.push(method);
     const reason = refused.get(method);
     if (reason !== undefined) no(reason);
-    const asked = String(params["session_id"]);
-    const session = method === "session.resume" ? tips.get(asked) ?? asked : asked;
+    const session = tips.get(String(params["session_id"])) ?? String(params["session_id"]);
     const chat = chatOf(session) ?? no("not_found");
     switch (method) {
       case "session.resume":
@@ -102,30 +102,16 @@ export function standinGateway(script: string, home: string): StandinGateway {
         steered.push({ session, text });
         return { status: "queued", execution_generation: generation };
       }
-      case "process.list": {
-        only(params, "session_id", "profile");
-        // Hermes lets a session go when its client ends and refuses its processes until a client resumes it.
-        if (!resumed.has(session)) no("not_found");
-        return { processes: [...backgrounds.values()].filter((one) => one.session === session).map((one) => ({
-          session_id: one.process, command: one.command, status: one.exited || one.child.exitCode !== null ? "exited" : "running",
-          started_epoch: one.sinceEpoch, exit_code: one.exited ? -9 : null, completion_reason: one.exited ? "killed" : null,
-        })) };
-      }
+      case "process.list":
       case "process.kill": {
-        only(params, "session_id", "process_id", "profile");
+        only(params, "session_id", ...(method === "process.kill" ? ["process_id"] : []));
+        // Hermes lets a session go when its client ends, and has no process of it until one resumes it.
         if (!resumed.has(session)) no("not_found");
-        const processId = params["process_id"];
-        if (typeof processId !== "string" || processId === "") return no("invalid_params");
-        const one = backgrounds.get(processId);
-        if (one === undefined || one.session !== session) return no("process_not_found");
-        const pid = one.child.pid ?? 0;
-        if (one.exited || one.child.exitCode !== null) {
-          if (pid > 0) { try { process.kill(-pid, "SIGKILL"); } catch { /* already gone */ } }
-          return { status: "already_exited", session_id: one.process };
-        }
-        one.exited = true;
-        if (pid > 0) { try { process.kill(-pid, "SIGKILL"); } catch { try { one.child.kill("SIGKILL"); } catch { /* gone */ } } }
-        return { status: "killed", session_id: one.process, completion_reason: "killed", termination_source: "process.kill" };
+        const mine = [...left].filter((one) => one.session === session);
+        if (method === "process.list") return { processes: mine.map(({ row }) => row) };
+        const one = mine.find(({ row }) => row["session_id"] === params["process_id"]) ?? no("process_not_found");
+        try { process.kill(-one.pid, "SIGKILL"); } catch { return { status: "already_exited" }; }
+        return { status: "killed" };
       }
       default: return no("unknown_method");
     }
@@ -133,23 +119,21 @@ export function standinGateway(script: string, home: string): StandinGateway {
 
   const quick = async (): Promise<void> => { while (gateway.slow) await sleep(20); };
   const gateway: StandinGateway = {
-    heard, submits, calls, steered, mute: false, slow: false,
-    refuse: (method, reason) => { if (reason === undefined) refused.delete(method); else refused.set(method, reason); },
-    connections: () => accepted,
-    background: (session, command) => {
-      const child = spawn("/bin/sh", ["-c", command], { detached: true, stdio: "ignore" });
+    heard, submits, calls, steered, left, mute: false, slow: false,
+    clients: () => tickets.size,
+    goesOn: (old, next) => { tips.set(old, next); },
+    leave: (session, more) => {
+      const child = spawn("sleep", ["300"], { detached: true, stdio: "ignore" });
       child.unref();
-      const processId = `proc_${createHash("sha256").update(`${session}:${command}:${String(Date.now())}:${String(child.pid)}`).digest("hex").slice(0, 12)}`;
-      const one: Background = { process: processId, session, command, sinceEpoch: Date.now() / 1000, child, exited: false };
-      child.once("exit", () => { one.exited = true; });
-      backgrounds.set(processId, one);
-      return { process: processId, pid: child.pid ?? 0 };
+      const one = { session, pid: child.pid ?? 0, row: { session_id: `proc_${randomUUID().slice(0, 8)}`, command: "sleep 300", status: "running", started_epoch: Date.now() / 1000, ...more } };
+      left.add(one);
+      return one;
     },
+    refuse: (method, reason) => { if (reason === undefined) refused.delete(method); else refused.set(method, reason); },
     chat: (id, running) => {
       const { generation, running: was } = chats.get(id) ?? { generation: 0, running: false };
       chats.set(id, { running, generation: running && !was ? generation + 1 : generation });
     },
-    goesOn: (old, next) => { tips.set(old, next); },
     up: async () => {
       server = createServer();
       server.on("upgrade", ({ url, headers }, socket: Duplex) => {
@@ -159,7 +143,6 @@ export function standinGateway(script: string, home: string): StandinGateway {
           return;
         }
         tickets.add(ticket);
-        accepted += 1;
         open.add(socket);
         const accept = createHash("sha1").update(`${String(headers["sec-websocket-key"])}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest("base64");
         socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\nSec-WebSocket-Protocol: ${PROTOCOL}\r\n\r\n`);
@@ -183,11 +166,7 @@ export function standinGateway(script: string, home: string): StandinGateway {
             if (gateway.mute && method === "prompt.submit") continue;
             // The real one sends what happens in the session between its answers.
             socket.write(framed(1, Buffer.from(JSON.stringify({ jsonrpc: "2.0", method: "event", params: {} }))));
-            void quick().then(() => {
-              if (socket.destroyed) return;
-              socket.write(framed(1, Buffer.from(JSON.stringify({ jsonrpc: "2.0", id, ...said }))));
-              gateway.after?.(method);
-            });
+            void quick().then(() => { if (!socket.destroyed) socket.write(framed(1, Buffer.from(JSON.stringify({ jsonrpc: "2.0", id, ...said })))); gateway.after?.(method); });
           }
         });
       });

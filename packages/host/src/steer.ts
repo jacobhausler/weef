@@ -7,11 +7,9 @@ import { staleRevision, view, type Prompt, type Run, type StepView } from "@weef
 import { harnessOf } from "./harnesses.ts";
 import { inRun } from "./places.ts";
 import { Refused } from "./refused.ts";
-import { workingIn } from "./rounds.ts";
+import { stepOf, workingIn } from "./rounds.ts";
 import { dirOf } from "./runs.ts";
 import { isDriven, openStore, type Store } from "./store.ts";
-
-export const stepOf = (key: string): string => key.slice(0, key.lastIndexOf("#"));
 
 /** A prompt as it goes out: with the texts for its agent before the paragraph that says how to answer, every text of its step for a new
  *  conversation and only what the session has not had otherwise. */
