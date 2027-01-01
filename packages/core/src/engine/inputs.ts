@@ -106,8 +106,8 @@ function dataAncestors(graph: Graph, node: Node): Node[] {
   return ancestors.sort((a, b) => (a.id < b.id ? -1 : 1));
 }
 
-/** Each step behind those alone whose answer it was given or has read: not behind one that it only waited for, and a join only
- *  behind what its keys name. */
+/** Each step behind those alone whose answer it was given or has read: not behind one that it only waited for, as a timer, a
+ *  check and a fixed command do, and a join only behind what its keys name. */
 export function readingEdges(graph: Graph): readonly { readonly id: NodeId; readonly after: readonly NodeId[] }[] {
   const ids = idsOf(graph.nodes);
   return graph.nodes.map((node) => {
@@ -115,7 +115,8 @@ export function readingEdges(graph: Graph): readonly { readonly id: NodeId; read
     if (node.type === "agent") refs.push(...(node.inputs ?? []), ...(node.fanout?.items_from === undefined ? [] : [node.fanout.items_from]));
     if ("when" in node && node.when !== undefined) refs.push(...whenRefs(node.when).map(({ head, path }) => [head, ...path].join(".") as Ref));
     if ("requires" in node) refs.push(...Object.keys(node.requires ?? {}) as Ref[]);
-    const given = node.type === "join" || node.type === "echo" ? [] : (node.after ?? []).filter((id) => !orderOnlyOf(node).includes(id));
+    const isGiven = node.type === "agent" || (node.type === "gate" && node.wait === undefined);
+    const given = isGiven ? (node.after ?? []).filter((id) => !orderOnlyOf(node).includes(id)) : [];
     const gates = node.type === "agent" ? dataAncestors(graph, node).filter(({ type }) => type === "gate").map(({ id }) => id) : [];
     return { id: node.id, after: [...given, ...gates, ...refs.map((ref) => refNodeId(ref, ids))] };
   });

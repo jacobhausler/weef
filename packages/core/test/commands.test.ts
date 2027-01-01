@@ -14,7 +14,10 @@ import {
 import { gauntletCase, rng, type Rng } from "./support/gen.ts";
 
 import { agent, NO_FILES } from "./support/simulate.ts";
-const OPENING = { env: { ...hostEnv(), serves: { repo: true as const } }, model: { provider: "test", modelId: "test" } };
+const OPENING = { env: { ...hostEnv(), serves: { repo: true as const, exec: true as const } }, model: { provider: "test", modelId: "test" } };
+
+/** How every check and every command of an `exec` step ends here, as soon as it is asked for. */
+const PASSED = { lastExit: 0, stdoutTail: "", stderrTail: "", command: { kind: "ran" as const, exit: 0, timedOut: false, durationMs: 1, stdout: { bytes: 0, head: "" }, stderr: { bytes: 0, head: "" } } };
 
 /** The run dir is a name only: nothing is written below it. */
 function openedRun(graph: JsonObject, host: Host, runDir = "/tmp/weef-commands"): Run {
@@ -99,8 +102,9 @@ class World {
         this.rounds[prompt.id] ??= { state: "running", turns: [] };
       }
       const before = JSON.stringify(this.run);
+      const probes = Object.fromEntries(want(this.run).probes.map(({ id }) => [id, PASSED]));
       this.nowMs += 1;
-      this.run = JSON.parse(JSON.stringify(tell(this.run, told, { rounds: this.rounds }, this.host))) as Run;
+      this.run = JSON.parse(JSON.stringify(tell(this.run, told, { rounds: this.rounds, probes }, this.host))) as Run;
       told = [];
       if (JSON.stringify(this.run) === before) return;
     }
@@ -579,6 +583,10 @@ test("a retry names under `invalidated` only the steps that read something of th
   ];
   const none = [
     behind("waits"), agent("afterWaits", { after: ["waits"] }), { id: "other", type: "join", after: ["fold", "side"], after_partial: true, keys: { of: "side.ok" } }, agent("afterOther", { after: ["other"] }),
+    // A timer, a check and a fixed command are given nothing of the step before them.
+    { id: "timer", type: "gate", wait: { wait_s: 1 }, after: ["fold"], after_partial: true }, agent("afterTimer", { after: ["timer"] }),
+    { id: "check", type: "gate", wait: { until_argv: ["/bin/sh", "-c", "exit 0"] }, after: ["fold"], after_partial: true }, agent("afterCheck", { after: ["check"] }),
+    { id: "command", type: "exec", argv: ["/bin/sh", "-c", "exit 0"], after: ["report"] }, agent("afterCommand", { after: ["command"] }),
   ];
   const world = new World({ name: "fold", nodes: [
     { id: "fan", type: "agent", goal: "do {item}", fanout: { goal: "do {item}", items: ["p", "q"], quorum_mode: "all" } },
@@ -587,8 +595,10 @@ test("a retry names under `invalidated` only the steps that read something of th
     { id: "said", type: "echo", after: ["gate"], output: "said" }, agent("next", { after: ["fold"] }),
   ], result: "next" });
   world.end("fan#0").end("fan#1").end("fold#1").end("fold#2", "dies");
+  world.nowMs += 1000;
   world.tell({ do: "answer", gate: "gate", value: "yes" });
   for (let key = world.atWork[0]; key !== undefined; key = world.atWork[0]) world.end(key);
+  assert.deepEqual(none.filter(({ id }) => world.state(String(id)) !== "done"), []);
   assert.deepEqual(world.view.steps.filter(({ state }) => state === "failed").map(({ id }) => id), ["next"]);
   const receipt = world.tell({ do: "retry" });
   assert.ok("again" in receipt);
