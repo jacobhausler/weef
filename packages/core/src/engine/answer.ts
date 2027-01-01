@@ -111,7 +111,7 @@ export function endPhrase(death: ChildDeath): string {
   switch (death.kind) {
     case "wall": return `timeout after ${String(death.declaredS)}s`;
     case "exit": return `exit code ${String(death.code)}`;
-    case "turn-limit": return `turn limit after ${String(death.turns)} turns, and as many again; finish with what you have and give your answer`;
+    case "turn-limit": return `turn limit after ${String(death.turns)} turns; you have as many again, so finish with what you have and give your answer`;
     case "model-error": {
       const { cause } = death;
       if (cause === undefined) return "model error";

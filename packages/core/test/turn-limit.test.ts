@@ -49,7 +49,7 @@ test("after a turn limit the re-drive names the limit, tells it to finish with w
   const { first, second } = turnLimitRun(true);
   const text = second.text;
   assert.notEqual(text, first.text, "the task went out alone");
-  for (const said of ["limit after 2 turns, and as many again", "finish with what you have", "give your answer", "Do not start over", "## Required answer shape"]) {
+  for (const said of ["limit after 2 turns; you have as many again", "finish with what you have", "give your answer", "Do not start over", "## Required answer shape"]) {
     assert.ok(text.includes(said), `${JSON.stringify(said)} is missing: ${text}`);
   }
   assert.ok(text.startsWith("The last round ended early: turn limit after 2 turns"), text);

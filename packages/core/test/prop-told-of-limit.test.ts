@@ -60,7 +60,7 @@ function endOf(c: Case): string {
     case "wall":
       return `timeout after ${String(c.wallS)}s`;
     case "turns":
-      return `turn limit after ${String(c.turnsLimit)} turns, and as many again; finish with what you have and give your answer`;
+      return `turn limit after ${String(c.turnsLimit)} turns; you have as many again, so finish with what you have and give your answer`;
     case "cap":
     case "tool-limit":
       return "exit code 1";
