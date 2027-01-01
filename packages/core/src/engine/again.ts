@@ -23,7 +23,7 @@ export function stopped(stored: RunWave, graph: Graph, spent: Spent): RunWave {
   const wave = decodeWave(stored, graph);
   for (const child of wave.live.values()) payLive(wave, child, spent);
   wave.drain.clear();
-  return encodeWave(settled({ ...wave, live: new Map(), stopped: true }, []));
+  return encodeWave(settled({ ...wave, live: new Map(), stopped: true }, [], false));
 }
 
 const KILLED = settleChild({ death: { kind: "killed" } });
@@ -56,8 +56,11 @@ export function retried(stored: RunWave, graph: Graph, whole: boolean): Again {
   const fans = fansOf(graph.nodes);
   const again: NodeId[] = [];
   for (const [id, record] of [...wave.records]) {
+    const cell = [...wave.cells.values()].find((each) => each.partner === id);
+    // A consolidate step whose source answered and whose batch died is asked again, also when it is `partial`.
+    const lost = cell !== undefined && served(wave.records.get(cell.fan)?.status) && cell.finals.some(({ status }) => !served(status));
     // An answer that a dying step left can read `done`: that step has not failed.
-    if (record.status !== "failed" || states.get(id) === "done") continue;
+    if (states.get(id) === "done" || (record.status !== "failed" && !(lost && record.status === "partial"))) continue;
     pay(wave, id, record);
     // Only the rows of a fan-out are its items'; another step may have answered with the same name.
     if (!whole && fans.has(id) && closedRows(record).some((row) => served(row.status))) reopen(wave, id, record, (row) => served(row.status));
@@ -71,13 +74,25 @@ export function retried(stored: RunWave, graph: Graph, whole: boolean): Again {
     }
     again.push(id);
   }
+  for (const [fan, cell] of [...wave.cells]) {
+    if (!again.includes(cell.partner)) continue;
+    const source = wave.records.get(fan);
+    // A consolidate step's batches that answered stand while their rows do; `settled` folds the rest of the items again.
+    if (!whole && (served(source?.status) || wave.rows.has(fan))) continue;
+    payBatches(wave, cell);
+    wave.cells.delete(fan);
+    if (whole && source !== undefined) {
+      pay(wave, fan, source);
+      reopen(wave, fan, source, () => true);
+    }
+  }
   const behind = waitersOn(again, graph.nodes);
   for (const { id } of graph.nodes) {
     if (!behind.has(id) || wave.records.get(id)?.status !== "skipped") continue;
     wave.records.delete(id);
     again.push(id);
   }
-  return { wave: encodeWave(settled(wave, again)), again };
+  return { wave: encodeWave(settled(wave, again, true)), again };
 }
 
 export type Amended = Again & {
@@ -171,7 +186,7 @@ export function amended(stored: RunWave, from: JsonObject, to: JsonObject, spent
   const pending = wave.stopped === true ? [...now.keys()].filter((id) => !wave.records.has(id)) : [];
   const { stopped: _flag, ...going } = wave;
   return {
-    wave: encodeWave(settled({ ...going, graph, live }, [...old.keys()].filter((id) => !stands(id)))),
+    wave: encodeWave(settled({ ...going, graph, live }, [...old.keys()].filter((id) => !stands(id)), true)),
     again: [...again], ended, discarded, added, changed, removed, changedFields, keepRunning, invalidated, affected, pending,
   };
 }
@@ -196,21 +211,31 @@ function itemOf({ item, status, error_class: errorClass, error, output, attempts
 
 /** No batch is half dispatched, and the run is no longer aborted by a step that is gone (an abort by one that stands
  *  would die the same death). */
-function settled(wave: WaveState, gone: readonly NodeId[]): WaveState {
-  for (const [fan, cell] of wave.cells) if (!wave.records.has(cell.partner)) wave.cells.set(fan, idle(wave, cell));
+function settled(wave: WaveState, gone: readonly NodeId[], goesOn: boolean): WaveState {
+  for (const [fan, cell] of wave.cells) if (!wave.records.has(cell.partner)) wave.cells.set(fan, idle(wave, cell, goesOn));
   const { aborted, abortedTail: _tail, ...rest } = wave;
   return gone.some((id) => closerText(abortedBy(id)) === aborted) ? rest : wave;
 }
 
-/** A consolidate step that goes on: a batch that did not answer, and is not at work, gives its items back. A closed,
- *  served source keeps the batches it had, dead ones included, because its answers will not be asked again. */
-function idle(wave: WaveState, cell: Cell): Cell {
+/** A consolidate step that goes on: the batches that answered stand, and what the others had gives its items back. When
+ *  the step goes on (`again`) over a source that is over, the source is opened again with its rows, so the items that no
+ *  batch answered for fold into new batches and no answer is asked twice. */
+function idle(wave: WaveState, cell: Cell, again: boolean): Cell {
   const running = new Set([...wave.live.values()].flatMap((child) => child.kind === "batch" && child.node.id === cell.partner ? [child.index] : []));
-  const finals = served(wave.records.get(cell.fan)?.status) ? cell.finals : cell.finals.filter(({ status }) => served(status));
+  const finals = cell.finals.filter(({ status }) => served(status));
   const keptFinal = new Set(finals.map(({ batch }) => batch));
   for (const { batch, spend = 0, attempts = 0 } of cell.finals) if (!keptFinal.has(batch)) add(wave, cell.partner, { spend, attempts });
   const kept = new Set([...running, ...keptFinal]);
-  return { ...cell, finals, planned: cell.planned.filter(({ batch }) => kept.has(batch)), pending: running.size > 0 ? cell.pending : [], inflight: running.size };
+  const planned = cell.planned.filter(({ batch }) => kept.has(batch));
+  const owed = again && new Set([...finals, ...planned].flatMap(({ items }) => items)).size < cell.dispatched;
+  if (owed) {
+    const source = wave.records.get(cell.fan);
+    if (source !== undefined && served(source.status)) {
+      pay(wave, cell.fan, source);
+      reopen(wave, cell.fan, source, () => true);
+    }
+  }
+  return { ...cell, disabled: owed ? false : cell.disabled, finals, planned, pending: running.size > 0 ? cell.pending : [], inflight: running.size };
 }
 
 function pay(wave: WaveState, id: NodeId, { spend = 0, attempts = 0 }: NodeRecord): void {
