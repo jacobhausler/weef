@@ -796,6 +796,20 @@ test("a consolidate step that starts over waits for a step that its `inputs` nam
   }
 });
 
+test("a consolidate step that starts over does not wait for a step that its `inputs` name when that can never come", () => {
+  const world = new World({ name: "fold", nodes: [
+    agent("x"), agent("rules", { after: ["x"] }),
+    { id: "fan", type: "agent", goal: "do {item}", fanout: { goal: "do {item}", items: ["p"] }, after: ["rules"], order_only: ["rules"] },
+    agent("fold", { after: ["fan"], inputs: ["rules.ok"], consolidate: { from: "fan", batch: 1 } }),
+  ], result: "fold" });
+  world.end("x#0", "dies");
+  world.end("fan#0");
+  world.tell({ do: "retry" });
+  assert.deepEqual([world.atWork, world.state("fold")], [["x#0@1"], "pending"]);
+  world.end("x#0@1", "dies");
+  assert.deepEqual([world.state("fold"), world.record("fold")["error"], world.view.state], ["failed", "no item was taken in: inputs: rules.ok not resolvable", "over"]);
+});
+
 test("the view names for a consolidate step that starts over only the steps that it waits for", () => {
   const world = new World({ name: "fold", nodes: [
     { id: "fan", type: "agent", goal: "do {item}", fanout: { goal: "do {item}", items: ["p", "q"], quorum_mode: "all" } },

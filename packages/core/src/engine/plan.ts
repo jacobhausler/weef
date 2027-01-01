@@ -403,7 +403,7 @@ export function plan(
     if (capped()) return spawns.filter((spawn) => spawn.kind === "spawnAgent" && begun(spawn.node.id));
     for (const node of commands) spawns.push({ kind: "spawnExec", node });
     gates.forEach(start);
-    // A consolidate step begins with its fan-out. One that starts over once that has ended waits for the steps before it, as
+    // A consolidate step begins with its fan-out. One that begins anew once that has ended waits for the steps before it, as
     // those may run again too.
     for (const node of aborted === undefined ? nodes : []) {
       if (node.type !== "agent" || node.consolidate === undefined || states.get(node.id) !== "pending") continue;
