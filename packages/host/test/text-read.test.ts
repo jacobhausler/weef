@@ -461,6 +461,31 @@ test("without a way to read the books a text is not known when the reply to it b
   assert.deepEqual(steps.map((step) => shown[step].unread), ["unknown", "unknown", "unread"].map((fate) => [{ text: "check the plan", fate }]));
 });
 
+/** Loaded into one weef: every store that it opens after the first `most` is one that cannot be read. */
+const shutAfter = (most: number): string => `--preload data:text/javascript,${encodeURIComponent(`import { DatabaseSync } from "node:sqlite";
+const real = DatabaseSync.prototype.prepare;
+const seen = new WeakSet();
+let opened = 0;
+DatabaseSync.prototype.prepare = function (sql) {
+  if (!seen.has(this)) { seen.add(this); opened += 1; }
+  if (opened > ${String(most)}) throw new Error("disk I/O error");
+  return real.call(this, sql);
+};`)}`;
+
+test("a store that cannot be opened to see its texts is said, and not taken for one whose texts were all read", async () => {
+  const at = oracled({ "a#0": { holds: true } });
+  const run = await at.start([agent("a")]);
+  await at.running(run, "a");
+  await at.steer(run, "a", "never looked at");
+  await at.ok("kill", run, "a");
+  await at.over(run);
+  for (const most of [0, 1, 2, 3]) {
+    const { code, out } = await at.weefAs({ BUN_OPTIONS: shutAfter(most) }, "status", run);
+    if (code === 0) assert.deepEqual(out.steps.a.unread, [{ text: "never looked at", fate: "unread" }], `${String(most)} opened`);
+    else assert.match(out.refused.error, /run\.sqlite cannot be read: disk I\/O error/u);
+  }
+});
+
 function rngOf(seed: number): () => number {
   let state = seed >>> 0;
   return () => {

@@ -13,7 +13,7 @@ import { runOf as runOfLane } from "./lanes.ts";
 import { amending, diskHere, envOf, judged, startable, refusedBy, refuseFolded, refuseJudged, refuseUnserved, started, sourceIn, type Launch } from "./launch.ts";
 import { cardOf, everySaved, inEntry, keep, nameOf, savedGraph, tagsOf, turnLimitWarning, whole, type Source } from "./library.ts";
 import { hasRead, unheard } from "./news.ts";
-import { textFates, type TextLine } from "./notes.ts";
+import { textFates } from "./notes.ts";
 import { graphOf, patched } from "./patch.ts";
 import { Refused } from "./refused.ts";
 import type { Request } from "./request.ts";
@@ -176,8 +176,8 @@ const shown = (id: string, { detail }: Request, { owner }: Caller, codeOf: (stat
   const { status, document } = yield* runOf(id);
   yield* hasRead(owner, dir, status.view.notices);
   const adapter = (yield* Effect.orElseSucceed(harnessOf(status.about.harness), () => undefined))?.adapter;
-  const fates = yield* Effect.orElseSucceed(Effect.scoped(Effect.map(openStore(dir, { readOnly: true }),
-    (store) => Object.fromEntries(status.view.steps.map((step) => [step.id, textFates(store, adapter, dir, step)])) as Readonly<Record<string, readonly TextLine[]>>)), () => ({}) as Readonly<Record<string, readonly TextLine[]>>);
+  const fates = yield* Effect.scoped(Effect.map(openStore(dir, { readOnly: true }),
+    (store) => Object.fromEntries(status.view.steps.map((step) => [step.id, textFates(store, adapter, dir, step)]))));
   return { said: detail === true ? detailed(status, dir, document, fates) : brief(status, dir, document, fates), code: codeOf(status) };
 });
 
