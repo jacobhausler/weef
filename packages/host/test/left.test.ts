@@ -1,9 +1,8 @@
 // What agents leave running in their harness: weef has it ended for every agent that it cuts off and for all of a run that is stopped,
 // or a reply and `status` name the step and say why not, whenever its driver dies. What an agent leaves that ends by itself lives on.
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { rng } from "../../core/test/support/gen.ts";
@@ -13,7 +12,9 @@ import { rowsIn, type Row } from "./support/left-adapter.ts";
 
 type Note = { readonly step: string; readonly why: string };
 const NEVER = "never";
+const DAY_MS = 86_400_000;
 const DIES = join(import.meta.dirname, "support/die-at-commit.mjs");
+const SCHEMA = { type: "object", required: ["ok"], properties: { ok: { type: "boolean" } } };
 
 function leaving(t: TestContext, seats: Readonly<Record<string, object>>, env: Readonly<Record<string, string>> = {}) {
   const at = box(seats, { harnesses: { talker: { module: join(import.meta.dirname, "support/left-adapter.ts") } } });
@@ -33,6 +34,11 @@ function leaving(t: TestContext, seats: Readonly<Record<string, object>>, env: R
     /** Until no agent of a run is at work. */
     agents: (run: string) => until(() => look().allIn(join(at.home, "runs", run, "rounds")), (agents) => agents.length === 0),
     quiet: (run: string) => until(() => driversOf(run), (drivers) => drivers.length === 0),
+    /** Makes all files of a round, or what weef keeps of its end, so much older than they are. */
+    ages: (run: string, id: string, ms: number, isAll = false): void => {
+      const round = join(at.home, "runs", run, "rounds", encodeURIComponent(id));
+      for (const file of (isAll ? readdirSync(round) : ["left"]).map((name) => join(round, name))) utimesSync(file, new Date(), new Date(statSync(file).mtimeMs - ms));
+    },
   };
 }
 const ENDS = { says: { ok: true }, leaves: 1 };
@@ -47,6 +53,7 @@ const KINDS = {
   limit: { node: { timeout: 1, on_fail: "skip" }, seats: [WAITS], isCut: () => true },
   turns: { node: { max_turns: 1 }, seats: [{ ...WAITS, calls: 3 }], isCut: () => true },
   again: { node: { timeout: 2, on_fail: "skip", retry: { transient: 0, bounded: 1 } }, seats: [{ ...WAITS, calls: 1 }], isCut: () => true },
+  fan: { node: { goal: "Do {item}.", fanout: { items: ["x", "y"] } }, seats: [ENDS, { waitsFor: "go", says: { ok: true }, leaves: 20 }] },
   quorum: { node: { goal: "Do {item}.", fanout: { items: ["x", "y", "z"], quorum: 1, quorum_drain_s: 0 } }, seats: [ENDS, WAITS, WAITS], isCut: (key: string) => !key.endsWith("#0") },
 } as const;
 
@@ -105,7 +112,7 @@ test("nothing that an agent left is at work unnamed once weef has cut it off, an
   }));
 });
 
-test("a driver that dies as it has stored a kill leaves it to the next one, also when the agents end by themselves", async (t) => {
+test("a driver that dies as it has stored a kill leaves it to the next one, also when that comes days later and the agents have ended by themselves", async (t) => {
   const at = leaving(t, { "*": { waitsFor: "f", says: { ok: true }, leaves: 1 } });
   const run = await at.start([agent("f", { goal: "Do {item}.", fanout: { items: ["w", "x", "y", "z"] } })]);
   await until(() => at.left().length, (length) => length === 4);
@@ -121,23 +128,48 @@ test("a driver that dies as it has stored a kill leaves it to the next one, also
   at.file("f.go", "");
   await at.agents(run);
   assert.equal(at.living().length, 4);
+  for (const item of [0, 1, 2, 3]) at.ages(run, `f#${String(item)}/1`, 2 * DAY_MS);
+  at.says("no");
   assert.deepEqual((await at.ok("tick")).started, [run]);
-  await at.weef("wait", run);
+  await at.quiet(run);
+  // That was the first try, and not the last.
+  assert.deepEqual(await at.notes(run), [{ step: "f", why: "the harness refused to end it" }]);
+  at.says();
+  assert.deepEqual((await at.ok("tick")).started, [run]);
+  await at.quiet(run);
   assert.deepEqual([(await at.ok("status", run)).steps.f.state, at.living().length, await at.notes(run)], ["failed", 0, []]);
 });
 
-test("an agent whose end was never stored, and that ends by itself meanwhile, keeps what it left", async (t) => {
-  const at = leaving(t, { "a#0": { waitsFor: "a", says: { ok: true }, leaves: 1 } });
-  // The seventh commit of the driver stores that the agent has reached its limit, and it dies in front of that.
-  Object.assign(at.env, { BUN_OPTIONS: `--preload ${DIES}`, WEEF_DIE_AT: "7" });
-  const run = await at.start([agent("a", { timeout: 1 })]);
+test("an agent whose end was never stored, and that ends by itself meanwhile, keeps what each of its rounds left", async (t) => {
+  const at = leaving(t, { "a#0": { calls: 1, waitsFor: "first", says: { wrong: true }, leaves: 1 } });
+  // The ninth commit of the driver stores that the agent has reached its limit in its second round, and it dies in front of that.
+  Object.assign(at.env, { BUN_OPTIONS: `--preload ${DIES}`, WEEF_DIE_AT: "9" });
+  const run = await at.start([agent("a", { timeout: 6, schema: SCHEMA })]);
   Object.assign(at.env, { BUN_OPTIONS: "" });
-  await until(async () => at.left().length === 1 && driversOf(run).length === 0, (is) => is);
+  await at.has("a#0");
+  at.file("script.json", { "a#0": { waitsFor: "a", says: { ok: true }, leaves: 1 } });
+  at.file("first.go", "");
+  await until(async () => at.left().length === 2 && driversOf(run).length === 0, (is) => is);
   assert.match((await at.notes(run))[0]?.why ?? "", /still being ended/u);
   at.file("a.go", "");
   await at.agents(run);
   assert.equal((await at.ok("wait", run)).status, "done");
-  assert.deepEqual([at.living().length, await at.notes(run)], [1, []]);
+  assert.deepEqual([at.living().length, await at.notes(run)], [2, []]);
+});
+
+test("an agent whose time limit was stored, and that ends by itself before weef has ended it, loses what it left", async (t) => {
+  const at = leaving(t, { "a#0": { calls: 1, waitsFor: "a", says: { ok: true }, leaves: 1 } });
+  Object.assign(at.env, { BUN_OPTIONS: `--preload ${DIES}`, WEEF_DIE_AT: "7", WEEF_DIE_AFTER: "1" });
+  const run = await at.start([agent("a", { timeout: 1, retry: { transient: 0, bounded: 1 } })]);
+  Object.assign(at.env, { BUN_OPTIONS: "" });
+  await until(async () => at.left().length === 1 && driversOf(run).length === 0, (is) => is);
+  const { a } = (await at.ok("status", run)).steps;
+  assert.ok(a.retryAtMs !== undefined, JSON.stringify(a));
+  at.file("script.json", { "a#0": ENDS });
+  at.file("a.go", "");
+  await at.agents(run);
+  assert.equal((await at.ok("wait", run)).status, "done");
+  assert.deepEqual([at.left().map(({ pid }) => lives(pid)), await at.notes(run)], [[false, true], []]);
 });
 
 test("a kill that is told together with the end of a round ends what its agent left", async (t) => {
@@ -149,6 +181,18 @@ test("a kill that is told together with the end of a round ends what its agent l
   await at.agents(run);
   assert.deepEqual((await at.ok("kill", run, "a")).ended, [{ step: "a" }]);
   assert.deepEqual([at.living().length, await at.notes(run)], [0, []]);
+});
+
+test("a kill of a fan-out leaves alone what an item left that had ended by itself, also when both are told together", async (t) => {
+  const at = leaving(t, { "f#0": { waitsFor: "x", says: { ok: true }, leaves: 1 }, "f#1": WAITS });
+  const run = await at.start([agent("f", { goal: "Do {item}.", fanout: { items: ["x", "y"] } })]);
+  await Promise.all([at.has("f#0"), at.has("f#1")]);
+  at.die(run);
+  await at.quiet(run);
+  at.file("x.go", "");
+  await until(() => look().allIn(join(at.home, "runs", run, "rounds", encodeURIComponent("f#0/1"))), (agents) => agents.length === 0);
+  assert.deepEqual((await at.ok("kill", run, "f")).ended, [{ step: "f", item: 1 }]);
+  assert.deepEqual([at.living().map(({ key }) => key), await at.notes(run)], [["f#0"], []]);
 });
 
 test("a stop waits for its agents to go before it has ended what they left, which is one call for all of them", async (t) => {
@@ -210,7 +254,7 @@ test("an agent that was cut off at its time limit is asked again once what it le
   }));
 });
 
-test("an end that was refused is tried again as its run ends, then by each tick, and after a day for the last time", async (t) => {
+test("an end that was refused is tried again as its run ends, then by each tick for a day, and then given up", async (t) => {
   const at = leaving(t, { "a#0": WAITS, "b#0": { waitsFor: "b", says: { ok: true } } });
   const nodes = [agent("a", { timeout: 1, on_fail: "skip" }), agent("b")];
   const refused = async (): Promise<string> => {
@@ -221,6 +265,8 @@ test("an end that was refused is tried again as its run ends, then by each tick,
     return run;
   };
   const back = await refused();
+  // A run may go on for days after it has cut an agent off, and its end is one more try.
+  at.ages(back, "a#0/1", 2 * DAY_MS);
   at.says();
   at.file("b.go", "");
   await at.ok("wait", back);
@@ -234,13 +280,34 @@ test("an end that was refused is tried again as its run ends, then by each tick,
   await at.quiet(run);
   assert.equal(at.asked().length, calls + 1);
   assert.deepEqual(await at.notes(run), [{ step: "a", why: "the harness refused to end it" }]);
-  const db = new DatabaseSync(join(at.home, "runs", run, "run.sqlite"), { timeout: 10_000 });
-  db.exec("UPDATE run SET document = json_set(document, '$.endedAtMs', json_extract(document, '$.endedAtMs') - 86400000)");
-  db.close();
+  at.ages(run, "a#0/1", DAY_MS - 60_000);
   assert.deepEqual((await at.ok("tick")).started, [run]);
   await at.quiet(run);
+  assert.deepEqual(await at.notes(run), [{ step: "a", why: "the harness refused to end it" }]);
+  at.ages(run, "a#0/1", 60_000);
+  // No driver could be made for it any more either.
+  at.file("config.json", { harnesses: {}, seats: 0 });
+  assert.deepEqual(await at.ok("tick"), { going: 0, started: [] });
   assert.match((await at.notes(run))[0]?.why ?? "", /given up.*may still run.*refused/u);
-  assert.deepEqual((await at.ok("tick")).started, []);
+});
+
+test("what a step left that was done days before the stop is tried for a day from the stop on", async (t) => {
+  const at = leaving(t, { "a#0": ENDS, "b#0": WAITS, "post#0": { waitsFor: "post", says: { ok: true } } });
+  // While its exit handler is at work the run is not over.
+  const run = String((await at.ok("run", at.graph([agent("a"), agent("b"), agent("post")], { on_exit: "post" }))).run);
+  await Promise.all([at.has("b#0"), until(async () => (await at.ok("status", run)).steps.a.state, (state) => state === "done")]);
+  at.ages(run, "a#0/1", 2 * DAY_MS, true);
+  writeFileSync(join(at.home, "background.jsonl"), at.left().map((row) => `${JSON.stringify(row.key === "a#0" ? { ...row, sinceMs: row.sinceMs - 2 * DAY_MS } : row)}\n`).join(""));
+  at.says("no");
+  const why = "the harness refused to end it";
+  assert.deepEqual([...(await at.ok("stop", run)).atWork as readonly Note[]].sort((one, other) => one.step.localeCompare(other.step)), [{ step: "a", why }, { step: "b", why }]);
+  at.file("post.go", "");
+  await at.weef("wait", run);
+  await at.quiet(run);
+  at.says();
+  assert.deepEqual((await at.ok("tick")).started, [run]);
+  await at.quiet(run);
+  assert.deepEqual([at.living().length, await at.notes(run)], [0, []]);
 });
 
 test("a run whose rounds cannot be read costs no other run its tick", async (t) => {
@@ -275,7 +342,7 @@ test("an exit handler keeps what it left until it is through, and then only that
 
 test("an agent that is cut off before it has named its session is ended in the one it was asked again in", async (t) => {
   const at = leaving(t, { "a#0": { calls: 1, says: { wrong: true }, leaves: 1, hangsAgain: true } });
-  const run = await at.start([agent("a", { retry: { transient: 0, bounded: 1 }, schema: { type: "object", required: ["ok"], properties: { ok: { type: "boolean" } } } })]);
+  const run = await at.start([agent("a", { retry: { transient: 0, bounded: 1 }, schema: SCHEMA })]);
   await until(() => at.calls().length, (length) => length === 2);
   assert.equal((await at.ok("kill", run, "a")).atWork, undefined);
   assert.equal(at.living().length, 0);

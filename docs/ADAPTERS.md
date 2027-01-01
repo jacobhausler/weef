@@ -98,7 +98,7 @@ At a limit, a `stop` or a `kill`, the process tree of the program is ended acros
 
 A harness that keeps the background commands of its sessions outside the programs of their agents can end them for weef, with `Talk.endLeft(sessions)`. One call has every session that is to be ended by then, those of all homes and profiles, the most urgent first. It answers for each session what it could not end, or nothing. What was started in a session after its `beforeMs` is of somebody who went on in it, and stays. Where the turn of an agent can go on without its program, the same holds for turns: one that began before is ended too, or it starts more.
 
-The host gives the call ten seconds. A step whose session could not be ended, or that it got no answer for, is named with the reason under `atWork`. Such a session comes again when its run ends, and then with each `weef tick` until a day later.
+The host gives the call ten seconds. A step whose session could not be ended, or that it got no answer for, is named with the reason under `atWork`. Such a session comes again when its run ends, and with each `weef tick` for a day from the first time that it could not be ended.
 
 ## What a step asks for
 
