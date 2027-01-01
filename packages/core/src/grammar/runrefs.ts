@@ -39,6 +39,8 @@ export function operativeEntries(
   arr(node["options"]).forEach((o, i) => { if (isStr(o)) push(["options", i], o, "literal"); });
   const wait = obj(node["wait"]);
   if (wait !== undefined) argv(["wait", "until_argv"], wait["until_argv"]);
+  const close = obj(node["bead_close"]);
+  if (close !== undefined) for (const f of ["store", "id", "actor"]) if (isStr(close[f])) push(["bead_close", f], close[f], "render");
   const fo = obj(node["fanout"]);
   if (fo !== undefined) {
     if (isStr(fo["goal"])) push(["fanout", "goal"], fo["goal"], "render");
@@ -84,16 +86,17 @@ function writeAt(holder: JsonValue | undefined, path: readonly (string | number)
  *  the operative enumeration. Callers ask over two graphs: the grammar's contract rules over the SUBMITTED graph, where
  *  every `by` case can still be reached so a case is judged by what it could bind, and the door's totality pass over the
  *  MATERIALIZED graph, whose chosen patch has already landed and whose pruned cases are gone. */
-export function referKeys(graph: Dict): Set<string> {
+export function referKeys(graph: Dict, { beadClose = true }: { readonly beadClose?: boolean } = {}): Set<string> {
   const out = new Set<string>();
   const refsIn = (text: string): void => {
     for (const m of text.matchAll(RUN_REF)) out.add(m[1] ?? "");
   };
+  const scans = (entry: OperativeEntry): boolean => beadClose || !entry.field.startsWith("bead_close");
   const dfs = obj(graph["defaults"]);
   if (dfs !== undefined && isStr(dfs["context"])) refsIn(dfs["context"]);
   for (const node of arr(graph["nodes"])) {
     if (!isJsonObject(node)) continue;
-    for (const entry of operativeEntries(node)) refsIn(entry.text);
+    for (const entry of operativeEntries(node)) if (scans(entry)) refsIn(entry.text);
     const where = obj(node["where"]);
     if (where !== undefined && isStr(where["param"])) out.add(where["param"]);
     for (const [slot, cases] of Object.entries(obj(node["by"]) ?? {})) {
@@ -102,7 +105,7 @@ export function referKeys(graph: Dict): Set<string> {
         // A patch is a partial node judged under the patched `type` when it rewrites it, the node's own otherwise.
         const p = obj(patch);
         if (p === undefined) continue;
-        for (const entry of operativeEntries(p, p["type"] ?? node["type"])) refsIn(entry.text);
+        for (const entry of operativeEntries(p, p["type"] ?? node["type"])) if (scans(entry)) refsIn(entry.text);
       }
     }
   }
@@ -131,10 +134,15 @@ function scanRunRefs(text: string, node: NodeId | null, field: string): GraphErr
 
 export function runRefScan(graph: Dict, safeNodes: readonly (JsonValue | Dict)[]): GraphError[] {
   const errs: GraphError[] = [];
+  // A graph with `params` still has `where`/`by` to apply: a bead_close ref is scanned after them, on the steps left.
+  const deferred = "params" in graph;
   for (const node of safeNodes) {
     if (!isJsonObject(node)) continue;
     const nid = isStr(node["id"]) ? nodeId(node["id"]) : null;
-    for (const entry of operativeEntries(node)) errs.push(...scanRunRefs(entry.text, nid, "node render surface"));
+    for (const entry of operativeEntries(node)) {
+      if (deferred && entry.field.startsWith("bead_close")) continue;
+      errs.push(...scanRunRefs(entry.text, nid, "node render surface"));
+    }
   }
   const defaults = obj(graph["defaults"]);
   if (defaults !== undefined && isStr(defaults["context"])) {
