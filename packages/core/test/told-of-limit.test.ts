@@ -19,9 +19,10 @@ function opened(graph: JsonObject, resumes?: boolean) {
   const counts = new Map<string, number>();
   const counted: string[] = [];
   const files = { read: () => undefined, count: (dir: string) => { counted.push(dir); return counts.get(dir) ?? 0; }, answer: () => undefined };
-  const at = (ms: number): Host => ({
+  const at = (ms: number, seats?: readonly string[]): Host => ({
     nowMs: Math.max(nowMs, ms), draw: () => 0, files,
     ...(resumes === undefined ? {} : { resumes: () => resumes }),
+    ...(seats === undefined ? {} : { seats }),
   });
   const keep = (ms: number): void => { nowMs = Math.max(nowMs, ms); };
   const door = open({ name: "told-of-limit", ...graph }, { env: hostEnv(), runDir, model: { provider: "p", modelId: "m" } }, at(0));
@@ -287,6 +288,57 @@ test("a note says no time while a quorum window of its step is open", () => {
   const after = next(window, { rounds: { [a.id]: aDone, [b.id]: bDied } }, at(2000));
   const prompt = onlyPrompt(after);
   assert.ok(prompt.text.startsWith("The last round ended early: interrupted. Do not start over"), prompt.text);
+  assert.doesNotMatch(prompt.text, /You have/u);
+  assert.ok(prompt.text.endsWith(`\n\n${b.text}`), prompt.text);
+});
+
+test("the note says no time when the window opens in the wake that hears the answer", () => {
+  const { run: start, at } = opened({
+    nodes: [{ id: "fan", type: "agent", goal: "do {item}", timeout: 60, fanout: { items: ["a", "b"], quorum: 1, quorum_drain_s: 8 } }],
+  });
+  const asked = want(start).prompts;
+  const a = asked.find((one) => one.id.startsWith("fan#0")) ?? assert.fail("no prompt for a");
+  const b = asked.find((one) => one.id.startsWith("fan#1")) ?? assert.fail("no prompt for b");
+  const answered: Turn = { role: "assistant", parts: [{ kind: "text", text: "```json\n{\"n\": 1}\n```" }], answered: true, inputTokens: 10 };
+  const aDone: Round = { state: "ended", endedAtMs: 1000, turns: [userTurn(a.text), answered] };
+  // One wake hears both: the answer that meets the quorum, and the end of b's round. b's note is asked with no window yet open.
+  const bDied: Round = { state: "ended", endedAtMs: 1000, turns: [userTurn(b.text), callTurn], death: { kind: "interrupted", detail: "killed" } };
+  const after = next(start, { rounds: { [a.id]: aDone, [b.id]: bDied } }, at(1000));
+  assert.ok(after.wave.drain["fan" as never] !== undefined, "the window is open");
+  const prompt = onlyPrompt(after);
+  assert.ok(prompt.text.startsWith("The last round ended early: interrupted. Do not start over"), prompt.text);
+  assert.doesNotMatch(prompt.text, /You have/u);
+  assert.ok(prompt.text.endsWith(`\n\n${b.text}`), prompt.text);
+});
+
+test("a note that waits for a seat is made when the seat is given, with no time while a window is open", () => {
+  const { run: start, at } = opened({
+    nodes: [{ id: "fan", type: "agent", goal: "do {item}", timeout: 60, fanout: { items: ["a", "b"], quorum: 1, quorum_drain_s: 15 } }],
+  });
+  const asked = want(start).prompts;
+  const a = asked.find((one) => one.id.startsWith("fan#0")) ?? assert.fail("no prompt for a");
+  const b = asked.find((one) => one.id.startsWith("fan#1")) ?? assert.fail("no prompt for b");
+  const aRunning: Round = { state: "running", turns: [userTurn(a.text), callTurn] };
+  // b had work in hand and its provider fails: its bounded re-drive waits, with a note.
+  const bFailed: Round = {
+    state: "ended", endedAtMs: 1000, turns: [userTurn(b.text), callTurn, resultTurn],
+    death: { kind: "model-error", detail: "service unavailable", cause: 503 },
+  };
+  const waiting = next(start, { rounds: { [a.id]: aRunning, [b.id]: bFailed } }, at(1000));
+  const due = want(waiting).wakeAtMs ?? assert.fail("the re-drive has a wait");
+  // The wait is over with no seat free: b is asked nothing and waits as one that has no seat.
+  const seatless = next(waiting, { rounds: { [a.id]: aRunning, [b.id]: bFailed } }, at(due, []));
+  assert.ok(!want(seatless).prompts.some((one) => one.id.startsWith("fan#1")), "b is asked nothing without a seat");
+  assert.deepEqual(want(seatless).queued.map(({ key }) => key), ["fan#1"]);
+  // a answers: the window of 15 s stands open while b still waits for its seat.
+  const answered: Turn = { role: "assistant", parts: [{ kind: "text", text: "```json\n{\"n\": 1}\n```" }], answered: true, inputTokens: 10 };
+  const aDone: Round = { state: "ended", endedAtMs: 2000, turns: [userTurn(a.text), answered] };
+  const window = next(seatless, { rounds: { [a.id]: aDone, [b.id]: bFailed } }, at(due + 500, []));
+  assert.ok(window.wave.drain["fan" as never] !== undefined, "the window is open");
+  // Then b gets its seat: the note is made now, and names no time while the window is open.
+  const seated = next(window, { rounds: { [a.id]: aDone, [b.id]: bFailed } }, at(due + 1000, ["fan#1"]));
+  const prompt = onlyPrompt(seated);
+  assert.ok(prompt.text.startsWith("The last round ended early: model error, code 503. Do not start over"), prompt.text);
   assert.doesNotMatch(prompt.text, /You have/u);
   assert.ok(prompt.text.endsWith(`\n\n${b.text}`), prompt.text);
 });

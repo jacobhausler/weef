@@ -151,9 +151,8 @@ export function redrivePrompt(parts: {
   readonly seconds?: number | undefined;
   readonly left?: boolean | undefined;
   readonly fresh?: { readonly workDir: string; readonly files: number } | undefined;
-  readonly schema: ReplySchema | undefined;
 }): string {
-  const { end, seconds, left = false, fresh, schema } = parts;
+  const { end, seconds, left = false, fresh } = parts;
   const time = seconds === undefined ? "" : left
     ? seconds === 0 ? "You have less than a second left. " : `You have ${String(seconds)}s left. `
     : `You have ${String(seconds)}s again. `;
@@ -161,7 +160,7 @@ export function redrivePrompt(parts: {
     ? "Do not start over: continue from where you were."
     : `This is a new session: your working directory is ${fresh.workDir}, and it holds `
       + `${fresh.files === 0 ? "no files" : `${String(fresh.files)} file${fresh.files === 1 ? "" : "s"}`} from the attempt so far.`;
-  return `${NOTE_OPEN}${end}. ${time}${where}${fresh === undefined ? answerShapeNote(schema) : ""}`;
+  return `${NOTE_OPEN}${end}. ${time}${where}`;
 }
 
 /** The schema miss's note — also, once the one correction is spent, the record's error. */

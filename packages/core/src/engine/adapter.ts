@@ -125,9 +125,10 @@ export type AttemptCheckpoint = {
   readonly attemptStartedMs: number;
 } & (
   | { readonly waiting: "round" }
-  /** `end` names what ended the round the re-drive goes on from, in the words the prompt will use; the note is made of it
-   *  when the prompt goes out, with the time the agent has then. `why` is what the step would have failed with. */
-  | { readonly waiting: "backoff"; readonly retryUntilMs: number; readonly end?: string; readonly why?: string }
+  /** `note` is what the re-drive is asked when that is not the launch's own prompt: the end of the round before, whose time
+   *  and place are written when the prompt goes out; a text that is no note of ours goes out as it is. `why` is what the
+   *  round before it ended with. */
+  | { readonly waiting: "backoff"; readonly retryUntilMs: number; readonly note?: string; readonly why?: string }
   /** Asked and seatless since `sinceMs`: `deadlineMs` stands still until it gets one, and `note` is what it is asked when not the
    * launch's own prompt. */
   | { readonly waiting: "seat"; readonly sinceMs: number; readonly note?: string }

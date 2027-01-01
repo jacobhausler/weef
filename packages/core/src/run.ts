@@ -374,8 +374,8 @@ export function next(run: Run, seen: Seen, host: Host): Run {
   const children: Record<string, Child> = {};
   const ends: Record<string, ChildEnd> = {};
   const due: number[] = [];
-  const wake = (key: string, child: Child): ChildEnd | undefined => {
-    const woken = child.kind === "agent" ? agentNext(run, key, child, seen, host) : child.kind === "gate" ? gateNext(key, child, seen, nowMs) : execNext(key, child, seen, host);
+  const wake = (key: string, child: Child, drain = run.wave.drain): ChildEnd | undefined => {
+    const woken = child.kind === "agent" ? agentNext(run, drain[nodeId(key.slice(0, key.lastIndexOf("#")))] !== undefined, key, child, seen, host) : child.kind === "gate" ? gateNext(key, child, seen, nowMs) : execNext(key, child, seen, host);
     if ("end" in woken) return woken.end;
     children[key] = woken.child;
     if (woken.wakeAtMs !== undefined) due.push(woken.wakeAtMs);
@@ -389,6 +389,10 @@ export function next(run: Run, seen: Seen, host: Host): Run {
   // One that gets its seat in this wake has been sent nothing yet, so a wake that has no more need of it takes it back.
   const unstarted = new Set(Object.entries(run.children).flatMap(([key, child]) => startOf(child) === undefined ? [key] : []));
   const move = wakeRun(run.launch, run.wave, { ends, said: (key) => saidBy(run, seen, key), attempts: (key) => attemptsOf(run, key), unstarted }, { nowMs, files, unkept, runDir });
+  // A drain window that opened in this wake stands already for what the agents of its step might be asked in it.
+  if (Object.keys(move.wave.drain).some((id) => !(id in run.wave.drain))) {
+    for (const [key, child] of Object.entries(run.children)) if (key in children) wake(key, child, move.wave.drain);
+  }
   const life = run.revision === undefined ? {} : { revision: run.revision };
   const answers = { ...run.answers };
 
@@ -433,7 +437,7 @@ function answerTo(gate: NodeId, answers: Record<string, string>): { readonly ans
 
 type Woken<C> = { readonly end: ChildEnd } | { readonly child: C; readonly wakeAtMs?: number | undefined };
 
-function agentNext(run: Run, key: string, child: AgentChild, seen: Seen, { nowMs, draw, files, seats, resumes }: Host): Woken<AgentChild> {
+function agentNext(run: Run, draining: boolean, key: string, child: AgentChild, seen: Seen, { nowMs, draw, files, seats, resumes }: Host): Woken<AgentChild> {
   const { launch: { restartLimit } } = run;
   const told = seen.rounds[promptId(key, child)];
   const startedAtMs = startOf(child);
@@ -446,7 +450,7 @@ function agentNext(run: Run, key: string, child: AgentChild, seen: Seen, { nowMs
     seated: seats === undefined || seats.includes(lifeOf(key, child)),
     resumes: () => resumes?.(lifeOf(key, child)) ?? (told?.turns ?? []).some((turn) => turn.role === "assistant"),
     ...(child.note === undefined ? {} : { noted: child.note }),
-    draining: run.wave.drain[nodeId(key.slice(0, key.lastIndexOf("#")))] !== undefined,
+    draining,
   });
   if (move.kind === "settled") {
     const { settled, cutAtMs } = move;

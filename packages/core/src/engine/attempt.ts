@@ -72,7 +72,7 @@ export function stepAttempt(was: AttemptCheckpoint, round: Round | undefined, ct
   const wallMs = secondsToMs(launch.wallS);
   if (cp.waiting === "seat") {
     const { sinceMs, note, ...rest } = cp;
-    if (seated) return stored({ ...rest, waiting: "round", attemptStartedMs: nowMs, deadlineMs: cp.deadlineMs + nowMs - sinceMs }, note ?? launch.prompt);
+    if (seated) return stored({ ...rest, waiting: "round", attemptStartedMs: nowMs, deadlineMs: cp.deadlineMs + nowMs - sinceMs }, promptOf(note, ctx, cp.deadlineMs - sinceMs));
     if (nowMs < sinceMs + wallMs) return { kind: "store", agent: cp, wakeAtMs: sinceMs + wallMs };
     // The attempt that waited was never made.
     return finished({ ...cp, attempts: cp.attempts - 1 }, round?.turns ?? [], undefined, { kind: "no-seat", waitedS: launch.wallS });
@@ -87,9 +87,7 @@ export function stepAttempt(was: AttemptCheckpoint, round: Round | undefined, ct
   if (cp.waiting === "backoff") {
     if (nowMs < cp.retryUntilMs) return stored(cp);
     const deadlineMs = owesFullWall ? nowMs + wallMs : cp.deadlineMs;
-    const prompt = cp.end === undefined ? launch.prompt
-      : noteFor(cp.end, ctx, owesFullWall ? { seconds: launch.wallS, again: true } : { seconds: wholeS(deadlineMs - nowMs), again: false });
-    return ask({ ...asking(cp), deadlineMs }, prompt, ctx);
+    return ask({ ...asking(cp), deadlineMs }, promptOf(cp.note, ctx, deadlineMs - nowMs), ctx);
   }
   if (round === undefined) return ask(cp, launch.prompt, ctx);
   const blown = ceilingBlown(round.turns, launch);
@@ -128,7 +126,7 @@ export function takenUp(cp: AttemptCheckpoint, nowMs: number): AttemptCheckpoint
 /** The attempt with a round to wait for: the instant a backoff ran to is not stored past it. */
 function asking(cp: AttemptCheckpoint): AttemptCheckpoint {
   if (cp.waiting !== "backoff") return cp;
-  const { retryUntilMs: _due, end: _end, why: _why, ...rest } = cp;
+  const { retryUntilMs: _due, note: _note, why: _why, ...rest } = cp;
   return { ...rest, waiting: "round" };
 }
 
@@ -149,7 +147,7 @@ function ended(cp: AttemptCheckpoint, { turns, death }: Omit<RoundEnd, "endedAtM
     // A round that had done nothing yet is asked the task again; one that worked is told that it was cut off.
     const end = endedPhrase(death, turns, ctx);
     return ask({ ...cp, attempts: cp.attempts + 1, resumed: cp.resumed + 1 },
-      end === undefined ? launch.prompt : noteFor(end, ctx, { seconds: wholeS(cp.deadlineMs - ctx.nowMs), again: false }), ctx);
+      promptOf(noteOf(end), ctx, cp.deadlineMs - ctx.nowMs), ctx);
   }
   // The transient rung: a transient-class death the provider never billed, under the transientRetries cap.
   if (retryable && cp.transientRetries < launch.transientRetries && !reachedProvider(turns)) {
@@ -169,9 +167,15 @@ function whyOf(death: ChildDeath): { readonly why: string } {
   return { why: settleChild({ death }).error ?? "" };
 }
 
-/** Whole seconds of a stretch, never below none. */
-function wholeS(ms: number): number {
-  return Math.max(0, Math.floor(ms / 1000));
+/** What a wait stores of its note: the end alone, since the rest is known when the prompt goes out. */
+const noteOf = (end: string | undefined): string | undefined => end === undefined ? undefined : redrivePrompt({ end });
+
+/** What goes out now for a note that was stored, with `leftMs` of its wall ahead. */
+function promptOf(note: string | undefined, ctx: AttemptCtx, leftMs: number): string {
+  const end = note === undefined ? undefined : noteEnd(note);
+  const again = leftMs === secondsToMs(ctx.launch.wallS);
+  return end === undefined ? note ?? ctx.launch.prompt
+    : noteFor(end, ctx, { seconds: again ? ctx.launch.wallS : Math.max(0, Math.floor(leftMs / 1000)), again });
 }
 
 /** The end a re-drive names: this death when its round had a reply, and else the note that the last prompt carried, which
@@ -188,15 +192,15 @@ function noteFor(end: string, { launch, files, resumes: goesOn, draining }: Atte
   const fresh = goesOn() ? undefined : { workDir: launch.workDir, files: files.count(launch.workDir) };
   const note = redrivePrompt({
     end, ...(draining ? {} : { seconds: time.seconds, left: !time.again }),
-    ...(fresh === undefined ? {} : { fresh }), schema: launch.schema,
+    ...(fresh === undefined ? {} : { fresh }),
   });
   return `${note}\n\n${launch.prompt}`;
 }
 
 /** A wait under the wall that stands: its `why` for status, and the end the prompt it leads to will name. */
-function waitOf(death: ChildDeath, turns: readonly Turn[], ctx: AttemptCtx): { readonly why: string; readonly end?: string } {
-  const end = endedPhrase(death, turns, ctx);
-  return { ...whyOf(death), ...(end === undefined ? {} : { end }) };
+function waitOf(death: ChildDeath, turns: readonly Turn[], ctx: AttemptCtx): { readonly why: string; readonly note?: string } {
+  const note = noteOf(endedPhrase(death, turns, ctx));
+  return { ...whyOf(death), ...(note === undefined ? {} : { note }) };
 }
 
 /** An agent whose login is at its limit has asked nothing, so where it would fail it waits for the end of the limit instead, as often
@@ -259,7 +263,7 @@ function boundedRedrive(
     attempts: cp.attempts + 1,
     boundedRetries: spent,
     ...whyOf(death),
-    end: endPhrase(death),
+    note: redrivePrompt({ end: endPhrase(death) }),
   });
 }
 

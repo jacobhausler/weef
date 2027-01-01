@@ -55,6 +55,7 @@ test("after a turn limit the re-drive names the limit, tells it to finish with w
   assert.ok(text.startsWith("The last round ended early: turn limit after 2 turns"), text);
   assert.ok(text.includes(`You have ${String(second.launch.wallS)}s again.`), text);
   assert.ok(text.includes(`\`\`\`json\n{"properties":{"ok":{"type":"boolean"}},"required":["ok"],"type":"object"}\n\`\`\``), text);
+  assert.equal(text.split("## Required answer shape").length - 1, 1, `the shape is named once: ${text}`);
   assert.ok(text.endsWith(`\n\n${first.text}`), text);
   assert.deepEqual(second.launch, first.launch, "the launch is the same");
 });
@@ -63,6 +64,23 @@ test("the re-drive of a step with no schema names the limit without a shape", ()
   const { second } = turnLimitRun(false);
   assert.ok(second.text.includes("limit after 2 turns"), second.text);
   assert.ok(!second.text.includes("## Required answer shape"), second.text);
+});
+
+test("a saved wait whose note is not one of ours sends it as it was written", () => {
+  const { run: start, at, keep } = opened({ nodes: [{ id: "a", type: "agent", goal: GOAL, max_turns: 2, schema: SCHEMA }] });
+  const first = ask(start);
+  const died: Round = { state: "ended", turns: [userTurn(first.text), toolTurn, toolTurn], endedAtMs: 1000, death: { kind: "turn-limit", turns: 2 } };
+  const afterDeath = next(start, { rounds: { [first.id]: died } }, at(1000));
+  const wake = want(afterDeath).wakeAtMs ?? assert.fail("the re-drive has a wait");
+  const note = "You have reached your limit of 2 turns. You have as many again. Do not start over. "
+    + "Finish with what you have and give your answer.";
+  const child = afterDeath.children["a#0"];
+  assert.ok(child?.kind === "agent" && child.agent.waiting === "backoff", "the re-drive waits");
+  if (child?.kind !== "agent" || child.agent.waiting !== "backoff") return;
+  const older = { ...afterDeath, children: { ...afterDeath.children, "a#0": { ...child, agent: { ...child.agent, note } } } };
+  keep(wake);
+  const second = ask(next(older, { rounds: { [first.id]: died } }, at(wake)));
+  assert.equal(second.text, note, "a stored note that is not ours goes out unchanged");
 });
 
 test("an answer to the re-drive ends the run done", () => {
