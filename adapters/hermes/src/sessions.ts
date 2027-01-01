@@ -3,6 +3,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { Used } from "@weefco/weef";
+import { rootOf } from "./homes.ts";
 
 export type Bill = {
   readonly input: number; readonly output: number; readonly cached: number; readonly replies: number; readonly calls: number;
@@ -59,6 +60,38 @@ export function billsOf(home: string, sessions: readonly string[]): ReadonlyMap<
     db?.close();
   }
 }
+
+type Row = Readonly<Record<string, unknown>>;
+
+/** One row of a store, or nothing: also when there is no store, or it is busy or has another shape. */
+function rowOf(home: string, sql: string, ...values: readonly string[]): Row | undefined {
+  let db: DatabaseSync | undefined;
+  try {
+    db = opened(join(home, "state.db"));
+    return db?.prepare(sql).get(...values);
+  } catch {
+    return undefined;
+  } finally {
+    db?.close();
+  }
+}
+
+/** The session that the chat of this one has now, which is another one after `/new`. The gateway keeps for each chat where its messages go,
+ *  and one that serves several profiles keeps that in its own home. It is this session itself when nothing there says otherwise. */
+export function chatNow(session: string, home: string): string {
+  const old = rowOf(home, "SELECT session_key AS key, source FROM sessions WHERE id = ? AND session_key <> ''", session);
+  if (old === undefined) return session;
+  const routeIn = (place: string): Row | undefined => rowOf(place, `SELECT json_extract(entry_json, '$.session_id') AS id, updated_at AS at
+    FROM gateway_routing WHERE session_key = ? ORDER BY updated_at DESC LIMIT 1`, String(old["key"]));
+  const [own, shared] = [routeIn(home), routeIn(rootOf(home))];
+  const now = String((Number(shared?.["at"] ?? 0) > Number(own?.["at"] ?? 0) ? shared : own)?.["id"]);
+  // A client of the API may give its own session the key of a chat, so the source has to be the same.
+  return rowOf(home, "SELECT 1 FROM sessions WHERE id = ? AND source = ?", now, String(old["source"])) === undefined ? session : now;
+}
+
+/** Whether a session of this home has worked on the prompt with this id. */
+export const hasHeard = (prompt: string, home: string): boolean =>
+  rowOf(home, "SELECT 1 FROM session_admissions WHERE request_id = ? AND outcome = 'completed'", prompt) !== undefined;
 
 /** What a session has used so far. Nothing when the store does not say, which another build of Hermes may not. */
 export function usedBy(session: string, home: string): Used | undefined {

@@ -1,11 +1,12 @@
 // What the session that started a run hears of it: each thing once, whoever dies, sleeps or is busy on the way.
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
+import { existsSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test, { type TestContext } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { prompt } from "../src/gateway.ts";
+import { chatNow } from "../src/sessions.ts";
 import { agent, driverOf, home, stepsOf, tool, verdict } from "./home.ts";
 import { standinGateway, type Heard, type StandinGateway } from "./standin/gateway.ts";
 import { CLI, life, waits } from "./support.ts";
@@ -22,6 +23,18 @@ function chatting(t: TestContext, ...args: Parameters<typeof home>) {
   t.after(() => { gateway.down(); });
   gateway.chat(CHAT, false);
   return { ...at, gateway, start: () => at.start("--owner", at.named(CHAT)) };
+}
+
+/** Puts this process itself into such a home, until the test is over. */
+function here(t: TestContext, env: Readonly<Record<string, string>>): void {
+  const before = { ...process.env };
+  Object.assign(process.env, env);
+  t.after(() => {
+    for (const name of Object.keys(env)) {
+      if (before[name] === undefined) delete process.env[name];
+      else process.env[name] = before[name];
+    }
+  });
 }
 
 async function until(what: string, met: () => boolean | Promise<boolean>, limitMs = 20_000): Promise<void> {
@@ -52,6 +65,70 @@ test("the session that started a run is told of every failure and of the end, ea
   assert.doesNotMatch(b?.text ?? "", /Step a failed/u);
   assert.match(end?.text ?? "", /^The run is over: failed.*Steps: 2 failed, 1 pending, 1 done\.$/mu);
   assert.match(end?.text ?? "", new RegExp(`^To run what failed again: workflow \\{"action":"redrive","run_id":"${run}"\\}$`, "mu"));
+});
+
+/** What Hermes keeps of its sessions: of each the chat and the source, and of each chat the session that its messages go to. */
+function store(home: string, sessions: Readonly<Record<string, readonly [key: string | null, source: string]>>, routes: Readonly<Record<string, string>>, at = 1): void {
+  mkdirSync(home, { recursive: true });
+  const db = new DatabaseSync(join(home, "state.db"));
+  db.exec(`CREATE TABLE IF NOT EXISTS sessions (id TEXT PRIMARY KEY, session_key TEXT, source TEXT);
+    CREATE TABLE IF NOT EXISTS gateway_routing (scope TEXT, session_key TEXT, entry_json TEXT, updated_at REAL, PRIMARY KEY (scope, session_key));
+    CREATE TABLE IF NOT EXISTS session_admissions (target_session_id TEXT, request_id TEXT, outcome TEXT)`);
+  for (const [id, [key, source]] of Object.entries(sessions)) db.prepare("INSERT OR REPLACE INTO sessions VALUES (?, ?, ?)").run(id, key, source);
+  for (const [key, id] of Object.entries(routes)) db.prepare("INSERT OR REPLACE INTO gateway_routing VALUES ('/sessions', ?, ?, ?)").run(key, JSON.stringify({ session_key: key, session_id: id }), at);
+  db.close();
+}
+
+test("a chat hears of its run in the session that it has now, each thing once", async (t) => {
+  const at = chatting(t, [gate(), agent("last", { after: ["g"] })], { last: quick });
+  for (const session of ["chat-2", "chat-3"]) at.gateway.chat(session, false);
+  store(at.dir, { [CHAT]: ["me", "irc"], "chat-2": ["me", "irc"], "chat-3": ["me", "irc"] }, { me: CHAT });
+  await at.gateway.up();
+  const run = await at.start();
+  await heard(at.gateway, 1);
+  // `/new`, and once more.
+  store(at.dir, {}, { me: "chat-3" });
+  tool({ action: "release", run_id: run, gate_id: "g", answer: "yes" }, "chat-3", at.env);
+  await heard(at.gateway, 2);
+  await until("the driver leaves", isGone(run));
+  assert.deepEqual(at.gateway.heard.map(({ session, text }) => [session, /Go on with g\?/u.test(text), /The run is over: done/u.test(text)]), [[CHAT, true, false], ["chat-3", false, true]]);
+});
+
+test("a prompt that the chat has worked on before `/new` is not sent again, and one that was cut off is", async (t) => {
+  const at = chatting(t, [], {});
+  at.gateway.chat("chat-2", false);
+  store(at.dir, { [CHAT]: ["me", "irc"], "chat-2": ["me", "irc"] }, { me: "chat-2" });
+  const db = new DatabaseSync(join(at.dir, "state.db"));
+  db.exec(`INSERT INTO session_admissions VALUES ('${CHAT}', 'worked-on', 'completed'), ('${CHAT}', 'cut-off', 'interrupted'), ('${CHAT}', 'waiting', NULL)`);
+  db.close();
+  here(t, at.env);
+  await at.gateway.up();
+  for (const id of ["worked-on", "cut-off", "waiting", "new"]) assert.equal(await prompt({ id: CHAT, home: at.dir }, () => ({ text: id, id }), false), "taken");
+  assert.deepEqual(at.gateway.heard.map(({ session, id }) => [session, id]), [["chat-2", "cut-off"], ["chat-2", "waiting"], ["chat-2", "new"]]);
+});
+
+test("the session of a chat is the one that the gateway sends its messages to, and never one of another chat or client", () => {
+  const { dir } = home([], {});
+  assert.equal(chatNow("a", dir), "a", "Hermes has no store");
+  store(dir, {
+    a: ["me", "irc"], b: ["me", "irc"], other: ["you", "irc"], api: ["them", "api_server"], theirs: ["them", "irc"],
+    child: ["me", "subagent"], keyless: [null, "irc"], bare: ["", "irc"], lost: ["it", "irc"], terminal: ["own", "cli"],
+  }, { me: "b", you: "other", them: "api", it: "gone", "": "other" });
+  const now = { a: "b", b: "b", other: "other", theirs: "theirs", child: "child", keyless: "keyless", bare: "bare", lost: "lost", terminal: "terminal", unknown: "unknown" };
+  assert.deepEqual(Object.fromEntries(Object.keys(now).map((id) => [id, chatNow(id, dir)])), now);
+  // One gateway for several profiles has the routes of all in its own home, and the profile may have old ones of its own.
+  const profile = join(dir, "profiles/p");
+  store(profile, { a: ["me-p", "irc"], b: ["me-p", "irc"], c: ["me-p", "irc"] }, {});
+  store(dir, {}, { "me-p": "b" }, 2);
+  assert.equal(chatNow("a", profile), "b");
+  store(profile, {}, { "me-p": "c" }, 1);
+  assert.equal(chatNow("a", profile), "b", "the later route counts");
+  store(profile, {}, { "me-p": "c" }, 3);
+  assert.equal(chatNow("a", profile), "c");
+  const db = new DatabaseSync(join(dir, "state.db"));
+  db.exec("ALTER TABLE gateway_routing RENAME COLUMN entry_json TO another");
+  db.close();
+  assert.equal(chatNow("a", dir), "a", "a Hermes that keeps them in another way");
 });
 
 test("a question comes with the very command that answers it, and its text cannot pass for ours", async (t) => {
@@ -303,14 +380,7 @@ test("a prompt that may queue goes behind the turn a session is in, and one that
   const at = chatting(t, [agent("a")], {});
   await at.gateway.up();
   at.gateway.chat(CHAT, true);
-  const before = { ...process.env };
-  Object.assign(process.env, at.env);
-  t.after(() => {
-    for (const name of Object.keys(at.env)) {
-      if (before[name] === undefined) delete process.env[name];
-      else process.env[name] = before[name];
-    }
-  });
+  here(t, at.env);
   const session = { id: CHAT, home: String(at.env["HERMES_HOME"]) };
   let asked = 0;
   const message = (): { readonly id: string; readonly text: string } => { asked += 1; return { id: "one", text: "news" }; };

@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { Unreached, type Session, type Talk } from "@weefco/weef";
 import { hermesBin, homeOf, homeOr } from "./homes.ts";
+import { chatNow, hasHeard } from "./sessions.ts";
 
 /** The gateway is not there, does not answer or says no. `reason` is its own word for its no. */
 class No extends Unreached {
@@ -16,15 +17,16 @@ const LIMIT_MS = 30_000;
 
 const placeOf = ({ home, profile }: Session): string => homeOf(homeOr(home), profile);
 
-/** Gives a session a prompt, which it takes up at once, or after what it is at. Two with the same `id` are one prompt; a
- *  session in the middle of a turn gets nothing and is `busy`, unless the prompt may `queue`. */
+/** Gives the chat of a session a prompt, in the session that it has now. That one takes it up at once, or after what it is at. Two with the
+ *  same `id` are one prompt; a session in the middle of a turn gets nothing and is `busy`, unless the prompt may `queue`. */
 export const prompt: Talk["prompt"] = (to, message, queue) => {
-  const { id } = to;
+  const id = chatNow(to.id, placeOf(to));
   return connected(placeOf(to), async (call) => {
     const { session_id, running } = await call("session.resume", { session_id: id, omit_messages: true });
     if (running === true && !queue) return "busy";
     const said = message();
-    if (said === undefined) return "taken";
+    // Hermes knows an id only in the session that it came to, and the chat may have had another one when a driver died.
+    if (said === undefined || (id !== to.id && hasHeard(said.id, placeOf(to)))) return "taken";
     try {
       await call("prompt.submit", { session_id, text: said.text, input_id: said.id, queued: true });
     } catch (cause) {
