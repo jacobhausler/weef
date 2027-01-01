@@ -6,7 +6,7 @@ import {
 import type { Inputs } from "./inputs.ts";
 import type { Action } from "./plan.ts";
 import { liveItems, putRow, rowsOf, type LiveChild, type LiveItem, type WaveState } from "./run-state.ts";
-import { served, type NodeRecord, type RecordStamp, type Settled } from "./state.ts";
+import type { NodeRecord, RecordStamp, Settled } from "./state.ts";
 import { secondsToMs } from "./time.ts";
 import type { AgentNode, JsonValue, Node, NodeId } from "../grammar/types.ts";
 
@@ -42,7 +42,7 @@ function cellWave(wave: WaveState, ctx: FanWaveCtx): CellWave {
     records: wave.records,
     rowsOf: (fan) => {
       const over = wave.records.get(fan);
-      return over !== undefined && served(over.status) ? closedItems(over) : rowsOf(wave, fan);
+      return over === undefined ? rowsOf(wave, fan) : closedItems(over);
     },
     itemsOf: (fan) => itemsOf(wave, fan),
     nodeById: new Map<NodeId, Node>(wave.graph.nodes.map((node) => [node.id, node])),
