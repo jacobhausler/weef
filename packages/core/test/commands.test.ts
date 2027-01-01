@@ -422,7 +422,7 @@ test("a killed consolidate step names its killed batches, not unreadable inputs"
   assert.deepEqual([(record["output"] as JsonObject)["consolidated"], (record["output"] as JsonObject)["missing"]], [0, [0, 1]]);
 });
 
-test("a consolidate step says what each of its batches died of, in short, and the view says it in full", () => {
+test("a consolidate step says what its batches died of, in short, and the view says it for each of them", () => {
   const words = ["HTTP 401", "no such model", "the connection was lost", "out of memory"].map((why) => `${why} ${"and so on ".repeat(17)}`.trim());
   const world = new World({ name: "fold", nodes: [
     { id: "fan", type: "agent", goal: "do {item}", fanout: { goal: "do {item}", items: words.map((_, at) => at), quorum_mode: "all" } },
@@ -434,7 +434,7 @@ test("a consolidate step says what each of its batches died of, in short, and th
   words.forEach((why, at) => { world.end(`fold#${String(at + 1)}`, "dies", 0, why); });
   const error = String(world.record("fold")["error"]);
   assert.ok(error.startsWith(`no item was taken in: batch 1 failed (unknown): ${all[0] ?? ""}; batch 2 failed (unknown): ${all[1] ?? ""}; batch 3`), error);
-  assert.deepEqual([error.length < 1000, died()], [true, all]);
+  assert.deepEqual([error.length <= "no item was taken in: ".length + 900, died()], [true, all]);
   world.tell({ do: "retry" });
   words.forEach((why, at) => { world.end(`fold#${String(at + 5)}@1`, ...(at === 2 ? ["dies", 0, why] as const : [])); });
   assert.deepEqual([world.state("fold"), died()], ["partial", [undefined, undefined, all[2], undefined]]);
