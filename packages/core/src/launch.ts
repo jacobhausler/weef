@@ -1,7 +1,7 @@
 // The launch door: what happens between validation and the run directory; what cannot be honored is
 // refused with a named class, never silently accepted.
 import { bakeDefaults } from "./grammar/bake.ts";
-import type { GateProgram, NodeCtx } from "./grammar/edges.ts";
+import { checkErrors, type GateProgram, type NodeCtx } from "./grammar/edges.ts";
 import type { OwnerCaps, ValidateEnv } from "./grammar/env.ts";
 import { graphCeilingRefusal, graphErrorAddress, graphErrorRow, unreadableJsonRefusal } from "./grammar/errors.ts";
 import type { GraphError, GraphWarning } from "./grammar/errors.ts";
@@ -77,11 +77,15 @@ type LaunchResult =
 const fail = (refusal: LaunchRefusal): LaunchResult => ({ ok: false, ...refusal });
 
 /** What no value of a launch can repair in the graph that was chosen, and is said before one is asked for: a profile or model that
- *  is wrong as it is written, a `{run.KEY}` in a check that this launch never fills, and a key that this harness does not serve. */
+ *  is wrong as it is written, a `{run.KEY}` in a check that this launch never fills or in a path that leads to no program whatever it
+ *  says, and a key that this harness does not serve. */
 function beyondValues(graph: MutableJsonObject, env: ValidateEnv, every: LaunchArgs["everyText"]): LaunchRefusal | null {
   const routed = routeNodes(structuredClone(graph), env, (_step, _field, text) => firstRunKey(text) !== null);
   if (!routed.ok) return graphInvalid(routed.errors);
-  return unboundArgvRefs(graph, (step) => fillsAll(step, every)) ?? unservedKeys(graph, env) ?? reworkRefusal(graph);
+  const unbound = unboundArgvRefs(graph, (step) => fillsAll(step, every));
+  if (unbound !== null) return unbound;
+  const paths = nodesOf(graph).flatMap((node) => checkErrors(node, env));
+  return paths.length > 0 ? graphInvalid(some(paths)) : unservedKeys(graph, env) ?? reworkRefusal(graph);
 }
 
 /** What a launch may say. `name` overrides the graph's own; the two widths are refused when the graph

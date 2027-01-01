@@ -182,6 +182,7 @@ test("a check of a saved graph that nobody gave values to calls good what a laun
     const keys = Object.keys(values);
     // Two references in one text, of which a default may bring another and a launch give the other.
     const said = keys.filter((key) => !values[key]?.includes("{run."));
+    if (said.length === 0) continue;
     const graph = { ...drawn, nodes: [...drawn["nodes"] as JsonObject[], { id: "two", type: "gate", wait: { every_s: 1, timeout_s: 9, until_argv: ["/bin/test", `${ref(r.pick(said))}${ref(r.pick(said))}`] } }] };
     const defaults = Object.fromEntries(keys.filter(() => r.chance(0.15)).map((key) => [key, r.pick([`${ref(r.pick(keys))}/report.md`, ref(r.pick(keys)), "plain"])]));
     const open = keys.filter((key) => !Object.hasOwn(defaults, key));
@@ -194,6 +195,48 @@ test("a check of a saved graph that nobody gave values to calls good what a laun
     if (/^refused (?:unbound_run_ref|graph_invalid: .*(?:bead_close\.\w+ references|default_option))/u.test(given)) brought += 1;
   }
   assert.ok(brought * 12 > CASES, `a default brought a reference where none may stand in only ${String(brought)} of ${String(CASES)} graphs`);
+});
+
+test("a check that nobody gave values to refuses a program or a script exactly where no value could make it start", () => {
+  // Every file is there, so that only the path is judged.
+  const everywhere = { isResidentFile: () => true, isProgram: () => true, realpath: (path: string) => path, isLinkedWorktree: () => false };
+  const rooted = { ...opening({}), env: { ...env, ...corpusEnv({ argvStableRoots: ["/home/u/tools", "/srv/cache"] }), residency: everywhere } };
+  const before = ["", "/", "/us", "/opt", "/opt/", "/opt/ca", "/opt/cache/", "/home/u/", "/home/x/", "tools/", "l", "$HOME/", "~/", "{"];
+  const after = ["", ".sh", "/x.sh", "/scratch/x.sh", "$X", "}", "/{run.b}"];
+  const values = ["x", "/x", "/usr/bin/x", "r/bin/x", "che/x", "tools/x"];
+  const tally = { good: 0, refused: 0 };
+  const said = (until_argv: readonly string[], args: object): string | undefined => {
+    const nodes = [{ id: "g", type: "gate", wait: { every_s: 1, timeout_s: 9, until_argv } }, { id: "e", type: "echo", output: "{run.a} {run.b}" }];
+    const done = open({ name: "paths", nodes }, { ...rooted, args: { everyText: true, ...args } }, host);
+    return "refused" in done ? done.refused.error : undefined;
+  };
+  const unsaid = { runContext: { a: "a", b: "b" }, guessedKeys: ["a", "b"] };
+  for (const argv of [(text: string) => [text], (text: string) => ["/bin/sh", text], (text: string) => ["/usr/bin/env", "A={run.b}", text]]) {
+    for (const text of before.flatMap((head) => after.map((tail) => `${head}{run.a}${tail}`))) {
+      const checked = said(argv(text), unsaid);
+      const starts = values.filter((a) => {
+        const given = { runContext: { a, b: "x" } };
+        const byHand = said(argv(fill(text, given.runContext)), given);
+        assert.equal(said(argv(text), given) === undefined, byHand === undefined, `${JSON.stringify(argv(text))} with ${a}: by hand ${String(byHand)}`);
+        return byHand === undefined;
+      });
+      assert.equal(checked === undefined, starts.length > 0, `${JSON.stringify(argv(text))}: the check says ${String(checked)}, and it starts with ${JSON.stringify(starts)}`);
+      if (checked !== undefined) assert.ok(checked.includes(JSON.stringify(text)), `${text} is not named as it is written: ${checked}`);
+      tally[checked === undefined ? "good" : "refused"] += 1;
+    }
+  }
+  // No program may sit under such a folder, but where it is that of a declared root.
+  for (const args of [unsaid, { runContext: { a: "/srv", b: "x" } }]) assert.equal(said(["{run.a}/cache/x.sh"], args), undefined);
+
+  // What is judged is the graph that was chosen, and that before it is asked for a value.
+  const wait = { every_s: 1, timeout_s: 9, until_argv: ["/opt/cache/{run.size}"] };
+  for (const gate of [{ id: "g", type: "gate", wait, where: { param: "size", in: ["l"] } }, { id: "g", type: "gate", wait, by: { size: { s: { wait: { ...wait, until_argv: ["/bin/ls"] } } } } }]) {
+    const graph = { name: "chosen", params: { size: { kind: "tune", domain: ["s", "l"], default: "s" }, pin: { kind: "pin" } }, nodes: [{ id: "e", type: "echo", output: "{run.pin}" }, gate] };
+    const opened = (runContext: Record<string, string>): object => open(graph, { ...rooted, args: { everyText: true, runContext } }, host);
+    assert.ok("run" in opened({ pin: "x" }), JSON.stringify(gate));
+    assert.match(JSON.stringify(opened({ size: "l" })), /argv\[0\] .{1,3}\/opt\/cache\/\{run\.size\}.{1,3} is not resident/u);
+  }
+  assert.ok(tally.good > 60 && tally.refused > 60, JSON.stringify(tally));
 });
 
 test("a saved graph is filled after where and by chose the steps and their texts", () => {

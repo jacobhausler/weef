@@ -1,4 +1,4 @@
-import type { ValidateEnv } from "./env.ts";
+import type { Residency, ValidateEnv } from "./env.ts";
 import { isStr } from "./wire.ts";
 
 // Residency is a host fact handed over as data, and a path the launcher did not probe reads absent.
@@ -10,7 +10,7 @@ const VOLATILE_SEGMENTS = new Set([
 
 type ArgvStatus = "unresolved" | "missing" | "unrooted" | "volatile" | "resident";
 
-type ArgvFinding = {
+export type ArgvFinding = {
   readonly index: number;
   readonly entrypoint: string;
   readonly status: ArgvStatus;
@@ -109,19 +109,37 @@ function entrypointResidency(token: string, env: ValidateEnv): { status: ArgvSta
   return { status: "resident", detail: "literal and resolved path are under a stable install root" };
 }
 
-/** With `binds` a `{run.KEY}` is left for the launch; an inline `-c`/`-m`/`-e` payload, or an option's
- *  consumed argument, is data and never a script. */
-export function argvResidency(argv: readonly string[], env: ValidateEnv, binds: boolean): { readonly findings: readonly ArgvFinding[]; readonly programs: readonly JudgedProgram[] } {
+/** Nothing is asked of the machine about a path that still waits for a value: only what the path says is judged. */
+const UNSEEN: Residency = { isResidentFile: () => true, isProgram: () => false, realpath: (path) => path, isLinkedWorktree: () => false };
+
+/** The token with the best values for its `{run.KEY}`s: below a stable root, where the text before the first one leaves that open, and
+ *  with what stands behind it inside that root where a root has such a folder. What is wrong even so, its author wrote. */
+function atBest(token: string, { argvRoots }: ValidateEnv): string {
+  const [before = "", ...after] = token.split(RUN_TEMPLATE);
+  const root = argvRoots.find((r) => r.startsWith(before));
+  const folders = new Set(argvRoots.flatMap(segments));
+  const behind = ["", ...after].join("x").split("/").map((part) => folders.has(part) ? "x" : part).join("/");
+  return `${root === undefined ? before : `${root}/`}${behind}`;
+}
+
+/** With `binds` a `{run.KEY}` is left for the launch, and `beyond` has what is wrong in the text around it; an inline `-c`/`-m`/`-e`
+ *  payload, or an option's consumed argument, is data and never a script. */
+export function argvResidency(
+  argv: readonly string[], env: ValidateEnv, binds: boolean,
+): { readonly findings: readonly ArgvFinding[]; readonly beyond: readonly ArgvFinding[]; readonly programs: readonly JudgedProgram[] } {
   const out: ArgvFinding[] = [];
+  const beyond: ArgvFinding[] = [];
   const programs: JudgedProgram[] = [];
-  const judged = { findings: out, programs };
+  const judged = { findings: out, beyond, programs };
   const check = (i: number, script = false): void => {
     const token = argv[i] as string;
-    if (binds && RUN_TEMPLATE.test(token)) return;
-    const { path, ...verdict }: ReturnType<typeof entrypointResidency> = script && !isAbsolute(token)
+    const waits = binds && RUN_TEMPLATE.test(token);
+    const read = waits ? atBest(token, env) : token;
+    const { path, ...verdict }: ReturnType<typeof entrypointResidency> = script && !isAbsolute(read)
       ? { status: "unrooted", detail: "script operand must be an absolute resident path" }
-      : entrypointResidency(token, env);
-    if (verdict.status !== "resident") out.push({ index: i, entrypoint: token, ...verdict });
+      : entrypointResidency(read, waits ? { ...env, residency: UNSEEN } : env);
+    if (waits && verdict.status === "missing") return;
+    if (verdict.status !== "resident") (waits ? beyond : out).push({ index: i, entrypoint: token, ...verdict });
     else if (path !== undefined) programs.push({ at: i, path });
   };
   let i = 0;

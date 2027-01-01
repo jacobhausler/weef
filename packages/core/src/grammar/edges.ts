@@ -1,5 +1,5 @@
 import { isJsonObject, pyList, pyRepr } from "../json.ts";
-import { argvResidency, type JudgedProgram } from "./argv.ts";
+import { argvResidency, type ArgvFinding, type JudgedProgram } from "./argv.ts";
 import type { ValidateEnv } from "./env.ts";
 import type { GraphError } from "./errors.ts";
 import { afterIds, type LaneWalls } from "./graph-walk.ts";
@@ -87,6 +87,16 @@ export function gateWhenRefIssue(token: string, headId: string, head: Raw, seg: 
   return null;
 }
 
+const notResident = ({ index, entrypoint, status, detail }: ArgvFinding): string =>
+  `argv[${index}] ${show(entrypoint)} is not resident (${status}: ${detail}); use a stable install root`;
+
+/** The programs and scripts in the check of a gate that no value of their `{run.KEY}`s could make start. */
+export function checkErrors(node: Raw, env: ValidateEnv): GraphError[] {
+  const argv = obj(node["wait"])?.["until_argv"];
+  return !isArr(argv) || argv.length === 0 || !argv.every(isStr) ? []
+    : argvResidency(argv, env, true).beyond.map((finding) => row(String(node["id"]), "wait.until_argv", `gate node wait: ${notResident(finding)}`));
+}
+
 type WaitRow = { readonly field: string | null; readonly msg: string };
 
 /** One row per `wait` defect; `field: null` names the block itself. */
@@ -127,9 +137,7 @@ function waitSpecErrors(id: string, w: unknown, { env, judged }: NodeCtx): WaitR
     bad("until_argv", "until_argv must be a non-empty list of strings (fixed argv, no shell)");
   else if (isArr(argv) && argv.length > 0) {
     const { findings, programs } = argvResidency(argv as readonly string[], env, true);
-    for (const f of findings)
-      bad("until_argv", `argv[${f.index}] ${show(f.entrypoint)} is not resident (${f.status}: ${f.detail}); ` +
-        "use a stable install root");
+    for (const finding of findings) bad("until_argv", notResident(finding));
     for (const program of programs) judged({ gate: nodeId(id), ...program });
   }
   return out;

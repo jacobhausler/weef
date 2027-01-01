@@ -535,6 +535,8 @@ test("a check that nobody gave values to judges what is known, and names no valu
     ["program", { nodes: [gate({ wait: wait("{run.prog}", "-f", "x") })] }, { prog: "/bin/ls" }],
     ["case", { params: { prog: { kind: "pin" }, size }, nodes: [gate({ by: { size: { s: { wait: wait("{run.prog}", "-f", "x") } } } })] }, { prog: "/bin/ls" }],
     ["script", { nodes: [gate({ wait: wait("/bin/sh", "{run.script}") })] }, { script: "/bin/sh" }],
+    ["below", { nodes: [gate({ wait: wait("/bin/{run.name}", "-f", "x") })] }, { name: "ls" }],
+    ["folder", { nodes: [gate({ wait: wait("/bin/sh", "{run.dir}/ls") })] }, { dir: "/bin" }],
     ["default", { nodes: [gate({ question: "Go?", options: ["{run.one}", "no"], default_option: "{run.other}", hold_timeout: 9 })] }, { one: "v", other: "v" }],
     ["unneeded", { params: { x: { kind: "pin" }, size }, nodes: [{ id: "a", type: "agent", goal: "do", by: { size: { l: { goal: "do {run.x}" } } } }] }, { size: "l", x: "v" }],
     ["close", { params: { id: { kind: "tune", domain: ["two words", "b-1"] } }, nodes: [{ id: "a", type: "agent", goal: "do", bead_close: { store: "/s", id: "{run.id}" } }] }, { id: "b-1" }],
@@ -549,6 +551,16 @@ test("a check that nobody gave values to judges what is known, and names no valu
   const wrong = await at.weef("save", "wrong", at.file("wrong.json", { name: "wrong", nodes: [gate({ wait: wait("nowhere-to-be-found", "{run.x}") })] }));
   assert.equal(wrong.code, 2, JSON.stringify(wrong.out));
   assert.match(wrong.out.refused.error, /argv\[0\] "nowhere-to-be-found" is not resident/u);
+  // So is a path that its author began or ended wrong, by all three.
+  mkdirSync(join(at.home, "library"), { recursive: true });
+  for (const [text, says] of [["scripts/{run.x}.sh", "script operand must be an absolute"], ["/opt/cache/{run.x}", "folder 'cache' on the path"], ["/home/x/{run.x}", "outside the stable install roots"], ["{run.x}/scratch/x.sh", "folder 'scratch' on the path"], ["/opt/$NAME/{run.x}", "not a literal path"]] as const) {
+    const graph = { name: "path", nodes: [gate({ wait: wait("/bin/sh", text) })] };
+    writeFileSync(join(at.home, "library", "path.json"), JSON.stringify(graph));
+    const { out: saved } = await at.weef("save", "other", at.file("path.json", graph));
+    const { out: from } = await at.weef("validate", "--from", "path");
+    const { check } = await at.ok("library", "path", "--check");
+    for (const error of [saved.refused?.error, from.refused?.error, check.error] as const) assert.ok(String(error).includes(`argv[1] ${JSON.stringify(text)} is not resident`) && String(error).includes(says), `${text}: ${String(error)}`);
+  }
   // And a launch judges the value that it was given.
   const given = await at.weef("run", "--from", "program", "--values", '{"prog":"nowhere-to-be-found"}', "--dry-run");
   assert.match(given.out.refused.error, /argv\[0\] "nowhere-to-be-found" is not resident/u);
