@@ -23,7 +23,8 @@ const NAMES = ["WEEF_T_A", "WEEF_T_B", "WEEF_T_C", "WEEF_T_D"];
 const VALUE = "hidden-value";
 
 const rowsOf = (dir: string, sql: string): readonly Readonly<Record<string, unknown>>[] => {
-  const db = new DatabaseSync(join(dir, "run.sqlite"), { readOnly: true });
+  // Not read only: the SQLite of macOS then opens no store that was closed by everybody.
+  const db = new DatabaseSync(join(dir, "run.sqlite"));
   try { return db.prepare(sql).all(); } finally { db.close(); }
 };
 
