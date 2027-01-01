@@ -582,3 +582,31 @@ test("a graph file says where a `{run.KEY}` stays in an option, a default or an 
   assert.match(warnings[0], /in says_0\.output \(\{run\.v\}\), says_1\.output .*, says_29\.output \(\{run\.v\}\) and 270 more: only a saved graph/u);
   assert.ok(warnings[0].length < 2048, String(warnings[0].length));
 });
+
+test("a `when` that compares with a `{run.KEY}` is warned of wherever the graph is judged, and the way out that it names works", async () => {
+  const at = atWith();
+  const graph = (when: string): object => ({ name: "asks", nodes: [
+    { id: "ask", type: "gate", question: "Ship?", options: ["ship {run.v}", "hold"] },
+    agent("go", { after: ["ask"], when, skip_ok: true }),
+  ] });
+  const kept = "graph: run_ref: a {run.KEY} stays as it is written in go.when ({run.v}): no graph fills a `when`, also no saved one, which fills the text that it compares with, so the two are never equal there: "
+    + "compare with an option that has no value in it, or write the value in";
+  const values = ["--values", '{"v":"9"}'];
+  const file = at.file("asks.json", graph("out.ask.answer == 'ship {run.v}'"));
+  // As a file it is met. Whoever follows the advice at the options reads in the same reply what becomes of the `when`.
+  for (const args of [["validate", file], ["run", file, ...values, "--dry-run"]]) {
+    const { warnings } = await at.ok(...args);
+    assert.equal(warnings[0], kept);
+    assert.match(warnings[1], /in ask\.options\[0\] \(\{run\.v\}\): .* save this graph/u);
+  }
+  assert.deepEqual((await at.ok("save", "asks", file)).warnings, [kept]);
+  for (const args of [["validate", "--from", "asks"], ["run", "--from", "asks", ...values, "--dry-run"]]) assert.deepEqual((await at.ok(...args)).warnings, [kept]);
+  assert.deepEqual((await at.ok("library", "asks", "--check")).check, { ok: true, warnings: [kept] });
+
+  assert.equal((await at.ok("save", "asks", at.file("other.json", graph("out.ask.answer != 'hold'")))).warnings, undefined);
+  const run = String((await at.ok("run", "--from", "asks", ...values)).run);
+  await at.ok("wait", run);
+  await at.ok("release", run, "ask", "ship 9");
+  const { view } = await at.ok("wait", run, "--detail");
+  assert.equal(stepOf(view, "go")?.["state"], "done", JSON.stringify(view));
+});

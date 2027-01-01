@@ -240,8 +240,8 @@ export function materialize(input: unknown, args: LaunchArgs, env: ValidateEnv):
 /** How many places a warning names before it only counts the rest: an agent pays for what it reads. */
 const NAMED = 30;
 
-/** Says where a `{run.KEY}` stays in what a gate offers or an echo says, one warning for each reason. Whoever writes one there
- *  wants it filled, and nothing else would say that it is not: a `when` on the filled text is only never met. */
+/** Says where a `{run.KEY}` stays in a `when`, in what a gate offers or in what an echo says, one warning for each reason. Whoever
+ *  writes one there wants it filled, and nothing else would say that it is not: a `when` is only never met. */
 function keptRefs(graph: MutableJsonObject, every: LaunchArgs["everyText"]): readonly GraphWarning[] {
   const kept = (textsOf: (node: MutableJsonObject) => readonly { readonly field: string; readonly text: string }[], why: string): readonly GraphWarning[] => {
     const places = nodesOf(graph).flatMap((node) => textsOf(node).flatMap(({ field, text }) => {
@@ -253,6 +253,8 @@ function keptRefs(graph: MutableJsonObject, every: LaunchArgs["everyText"]): rea
       : [{ node: null, field: "run_ref", msg: `a {run.KEY} stays as it is written in ${places.slice(0, NAMED).join(", ")}${more > 0 ? ` and ${String(more)} more` : ""}: ${why}` }];
   };
   return [
+    ...kept(({ when }) => isStr(when) ? [{ field: "when", text: when }] : [],
+      "no graph fills a `when`, also no saved one, which fills the text that it compares with, so the two are never equal there: compare with an option that has no value in it, or write the value in"),
     ...kept((node) => fillsAll(String(node["id"]), every) ? [] : operativeEntries(node).filter(({ role }) => role === "literal"),
       "only a saved graph has such a place filled, so save this graph and start the saved one, or write the value in"),
     ...kept(({ type, output }) => type === "echo" && output !== undefined && !isStr(output) ? [{ field: "output", text: JSON.stringify(output) }] : [],
