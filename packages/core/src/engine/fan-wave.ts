@@ -43,6 +43,7 @@ function cellWave(wave: WaveState, ctx: FanWaveCtx): CellWave {
     itemsOf: (fan) => itemsOf(wave, fan),
     nodeById: new Map<NodeId, Node>(wave.graph.nodes.map((node) => [node.id, node])),
     partnerInputs: ctx.partnerInputs,
+    isOver: (partner) => wave.records.has(partner),
     memberRecordFile: ctx.memberRecordFile,
     nodesDir: ctx.nodesDir,
   };

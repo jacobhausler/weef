@@ -38,7 +38,7 @@ export function cutShort(stored: RunWave, launched: JsonObject, id: NodeId): Run
       if (wave.rows.get(id)?.has(index) !== true && !atWork.has(index)) putRow(wave, id, index, { kind: "child", item, ms: 0, attempts: 0, ...KILLED });
     });
   } else if (atWork.size === 0) wave.records.set(id, recordFrom(wireStamps(wireNodesOf(launched)).stamp(id), KILLED));
-  for (const [fan, cell] of wave.cells) if (cell.partner === id) wave.cells.set(fan, { ...cell, disabled: true });
+  for (const [fan, cell] of wave.cells) if (cell.partner === id) wave.cells.set(fan, { ...cell, disabled: true, pending: [] });
   return encodeWave(wave);
 }
 

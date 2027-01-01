@@ -194,6 +194,7 @@ export type CellWave = {
   readonly itemsOf: (fan: NodeId) => readonly JsonValue[];
   readonly nodeById: ReadonlyMap<NodeId, Node>;
   readonly partnerInputs: (partner: AgentNode) => Inputs;
+  readonly isOver: (partner: NodeId) => boolean;
   readonly memberRecordFile: (fan: NodeId, index: number) => string;
   readonly nodesDir: string;
 };
@@ -227,8 +228,9 @@ export function cellOpen(wave: CellWave, fan: AgentNode, dispatched: number): vo
     inflight: 0,
     // Frozen here: every batch of one fan sees these same inputs.
     inputs: inputs.section,
-    // A partner whose inputs could not be built has no cell that dispatches, but its ledger is still written.
-    disabled: inputs.error !== undefined,
+    // A partner whose inputs could not be built, or that was killed before this, has no cell that dispatches, but its ledger
+    // is still written.
+    disabled: inputs.error !== undefined || wave.isOver(partner.id),
   });
 }
 
