@@ -547,6 +547,21 @@ test("an amendment builds a consolidate step whose inputs could not be read agai
   assert.match(world.sent.at(-1)?.text ?? "", /count twice/u, "the batch was asked without its inputs");
 });
 
+test("an edit of another step leaves the fan-out of a consolidate step that is over as it was", () => {
+  const world = new World({ name: "fold", nodes: [
+    { id: "fan", type: "agent", goal: "do {item}", fanout: { goal: "do {item}", items: ["p", "q"] } },
+    agent("ctx"), agent("side"),
+    agent("fold", { after: ["fan", "ctx"], inputs: ["ctx.rules"], consolidate: { from: "fan", batch: 2 } }),
+  ], result: "fold" });
+  world.end("fan#0", { ok: 0 }).end("fan#1", { ok: 1 }).end("ctx#0", { rules: "count twice" });
+  assert.equal(world.record("fold")["error"], "no item was taken in: its inputs could not be read");
+  const fan = () => world.view.steps.find(({ id }) => id === "fan");
+  const before = fan();
+  world.nowMs += 60_000;
+  world.amend((graph) => { goalOf(graph, "side", "another"); });
+  assert.deepEqual(fan(), before);
+});
+
 test("an edited consolidate step is asked to fold the answers that its fan-out has", () => {
   const world = new World({ name: "fold", nodes: [
     { id: "fan", type: "agent", goal: "do {item}", fanout: { goal: "do {item}", items: ["p", "q"] } },

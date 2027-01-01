@@ -159,7 +159,7 @@ Core is handed everything it needs: the stored run, what the adapter saw, and th
 | When its fan-out is served, a consolidate step's status at tally time, before `on_fail` and effect checks, says whether an answer that existed was lost: `done` when none was (an item with no answer of its own is only named in `missing`), `failed` when answers existed and no batch took any in, `partial` when a batch died with some of them | `fan-cell.ts` | `consolidate-outcome.test.ts`, `prop-consolidate-status.test.ts` |
 | A run finishes on the settings it started with | `run-state.ts` | `attempt-laws.test.ts` |
 | The view agrees with the run at every store, and a notice keeps its id | `view.ts` | `view.test.ts` |
-| A command is carried out once, and a run that was stopped, killed, retried or amended ends as a clean run of its last graph; a consolidate step's batches that did not answer give their items back, asked again when it is retried, amended after a stop or edited | `commands.ts`, `again.ts` | `commands.test.ts`, tear: `told-once-and-kept`, `can-still-be-done`, `prop-consolidate-retry.test.ts` |
+| A command is carried out once, and a run that was stopped, killed, retried or amended ends as a clean run of its last graph; a consolidate step's batches that did not answer give their items back, asked again when it is retried, edited, or amended before it is over | `commands.ts`, `again.ts` | `commands.test.ts`, tear: `told-once-and-kept`, `can-still-be-done`, `prop-consolidate-retry.test.ts` |
 | The command of an `exec` step is ended as soon as nobody wants it, and never runs beside an earlier start of it | `run.ts`, `drive.ts` | `exec.test.ts`, tear: `told-once-and-kept` |
 
 | Adapter's rule | Test that catches a break |
