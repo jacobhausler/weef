@@ -18,7 +18,7 @@ import { because, Refused } from "./refused.ts";
 import { agentOf, HARNESS_PICKS } from "./rounds.ts";
 import { runOf } from "./runs.ts";
 import { createStore, type About } from "./store.ts";
-import { bound, keysOf, paramsOf, valuesIn, type Context } from "./values.ts";
+import { bound, guessedProfiles, keysOf, paramsOf, valuesIn, type Context } from "./values.ts";
 
 export type Launch = {
   readonly on?: string | undefined;
@@ -27,6 +27,8 @@ export type Launch = {
   readonly name?: string | undefined;
   /** A map of values for the `{run.KEY}` in the graph, or a text for its first agents. */
   readonly values?: Context | undefined;
+  /** `values` that a check made up, for a graph that nobody gave any. */
+  readonly guesses?: Json | undefined;
   readonly concurrency?: number | undefined;
   readonly laneKey?: string | undefined;
   /** A label for people, of 1 to 64 characters. It changes nothing about the run. */
@@ -168,9 +170,12 @@ type Judged = { readonly run: Run; readonly harness: string; readonly home: stri
 /** The run a launch would make in `dir`, or its no; it writes nothing and judges the graph even where the harness is not installed. */
 export const judged = (source: Source, launch: Launch, dir = join(runsRoot(), "none")): Effect.Effect<Judged, Refused> => Effect.gen(function* () {
   const { adapter } = yield* harnessOf(launch.on);
-  const { name, values, concurrency } = launch;
+  const { name, guesses, values = guesses, concurrency } = launch;
   const home = homeNow(adapter);
-  const env = yield* envOf(adapter, source.graph, home);
+  const here = yield* envOf(adapter, source.graph, home);
+  const has = here.serves?.profile ?? [];
+  const rendered = guesses === undefined || has.length === 0 || !isObject(source.graph) ? [] : guessedProfiles(source.graph, guesses);
+  const env = rendered.length === 0 ? here : { ...here, serves: { ...here.serves, guessedProfiles: rendered } };
   const { graph, context } = yield* handedOf(source, values, env);
   yield* refuseFolded(graph, weefHome(), diskHere);
   const { seen: runDir } = inRun(dir);
@@ -181,7 +186,9 @@ export const judged = (source: Source, launch: Launch, dir = join(runsRoot(), "n
   }, { nowMs: Date.now(), draw: Math.random, files: localFiles(runDir), seats: [], ...(unkept === undefined ? {} : { unkept }) });
   if ("refused" in made) return yield* Effect.fail(refusedBy(made.refused, source.inner));
   yield* refuseUnserved(adapter, made.run.launch.graph, made.run.launch.model);
-  yield* refuseJudged(adapter, made.run.launch.graph, { home, runDir, starts: () => true, isQuiet: true });
+  // The adapter would look into the home of a profile that a check made up.
+  const nodes = (made.run.launch.graph["nodes"] as readonly Json[]).filter((node) => !rendered.some(({ step, profile }) => step === node["id"] && profile === node["profile"]));
+  yield* refuseJudged(adapter, { ...made.run.launch.graph, nodes } as Run["launch"]["graph"], { home, runDir, starts: () => true, isQuiet: true });
   const params = isObject(source.graph) ? paramsOf(source.graph, undefined) : {};
   const unused = isObject(values) ? Object.keys(values).filter((key) => !Object.hasOwn(params, key)) : [];
   const now = view(made.run);

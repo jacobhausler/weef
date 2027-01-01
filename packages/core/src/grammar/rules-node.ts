@@ -30,6 +30,28 @@ const NOT_IN_ONE_CALL: readonly (readonly [key: string, why: string])[] = [
 /** For how many different unknown names in `after` the nearest steps are looked for. */
 const HINTS = 10;
 
+/** What a launch asks again of a `bead_close` that it has filled. */
+export function beadCloseErrors(n: Dict): GraphError[] {
+  if (!("bead_close" in n)) return [];
+  const bc = n["bead_close"];
+  const errs: GraphError[] = [];
+  const E = (msg: string): void => { errs.push({ node: isStr(n["id"]) ? nodeId(n["id"]) : null, field: "bead_close", msg }); };
+  if (!isJsonObject(bc)) { E("bead_close must be an object {store, id, actor?}"); return errs; }
+  const stray = keysNotIn(bc, BEAD_CLOSE_KEYS);
+  if (stray.length > 0) E(`bead_close unknown key(s) ${pyList(stray)}; allowed: store, id, actor`);
+  const st = bc["store"];
+  if (!isStr(st) || st.trim() === "") E("bead_close.store must be a non-empty string");
+  else if (st.includes("\u0000") || st.includes("\n")) E("bead_close.store must be a plain path (no NUL/newline)");
+  const bi = bc["id"];
+  if (!isStr(bi) || bi.trim() === "") E("bead_close.id must be a non-empty string");
+  else if (/\s/u.test(bi)) E("bead_close.id must contain no whitespace (it rides the store read-back argv)");
+  if ("actor" in bc && (blank(bc["actor"]) || !isStr(bc["actor"]))) E("bead_close.actor, when present, must be a non-empty string");
+  if (!truthy(n["fanout"]) && (["id", "actor"] as const).some((k) => isStr(bc[k]) && BC_ITEM_TOKEN.test(bc[k]))) {
+    E("bead_close id/actor item-token interpolation ({FIELD}) requires a fan-out node — nothing resolves the token on a solo/echo commit (drop the braces or fan the node out)");
+  }
+  return errs;
+}
+
 // The per-node ladder, in the row order the snapshot pins; `judged` is told of each file that a gate's check will start.
 export function graphNodeErrors(nodes: readonly JsonValue[], env: ValidateEnv, defaults: unknown, judged: (program: GateProgram) => void): GraphError[] {
   const errs: GraphError[] = [];
@@ -169,24 +191,7 @@ export function graphNodeErrors(nodes: readonly JsonValue[], env: ValidateEnv, d
         if (mb !== undefined && mb !== null && (!isPyInt(mb) || mb <= 0)) E(nid, fld, `${fld} min_bytes must be a positive integer`);
       });
     }
-    if ("bead_close" in n) {
-      const bc = n["bead_close"];
-      if (!isJsonObject(bc)) E(nid, "bead_close", "bead_close must be an object {store, id, actor?}");
-      else {
-        const stray = keysNotIn(bc, BEAD_CLOSE_KEYS);
-        if (stray.length > 0) E(nid, "bead_close", `bead_close unknown key(s) ${pyList(stray)}; allowed: store, id, actor`);
-        const st = bc["store"];
-        if (!isStr(st) || st.trim() === "") E(nid, "bead_close", "bead_close.store must be a non-empty string");
-        else if (st.includes("\u0000") || st.includes("\n")) E(nid, "bead_close", "bead_close.store must be a plain path (no NUL/newline)");
-        const bi = bc["id"];
-        if (!isStr(bi) || bi.trim() === "") E(nid, "bead_close", "bead_close.id must be a non-empty string");
-        else if (/\s/u.test(bi)) E(nid, "bead_close", "bead_close.id must contain no whitespace (it rides the store read-back argv)");
-        if ("actor" in bc && (blank(bc["actor"]) || !isStr(bc["actor"]))) E(nid, "bead_close", "bead_close.actor, when present, must be a non-empty string");
-        if (!truthy(n["fanout"]) && (["id", "actor"] as const).some((k) => isStr(bc[k]) && BC_ITEM_TOKEN.test(bc[k]))) {
-          E(nid, "bead_close", "bead_close id/actor item-token interpolation ({FIELD}) requires a fan-out node — nothing resolves the token on a solo/echo commit (drop the braces or fan the node out)");
-        }
-      }
-    }
+    errs.push(...beadCloseErrors(n));
     capBoundErrors(n, (f, m) => E(nid, f, m));
     for (const k of ["max_api_calls", "max_input_tokens"]) {
       const v = n[k];

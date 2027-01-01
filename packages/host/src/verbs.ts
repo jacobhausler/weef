@@ -145,11 +145,12 @@ const checked = (request: Request) => Effect.gen(function* () {
   const source = yield* sourceOf(request);
   const params = isObject(source.graph) ? paramsOf(source.graph, source.meta["params"]) : {};
   const open = opensOf(params, isObject(source.graph) ? source.graph : {});
-  const values = request.values ?? (Object.keys(open).length === 0 ? undefined : open);
+  const { values } = request;
+  const guesses = values === undefined && Object.keys(open).length > 0 ? open : undefined;
   const { harnesses, on } = yield* readConfig;
   const names = Object.keys(harnesses).length > 0 ? Object.keys(harnesses) : yield* installedHarnesses;
   if (request.on === undefined && on === undefined && names.length > 1) {
-    const tried = yield* Effect.forEach(names, (name) => Effect.result(judged(source, { on: name, model: request.model, concurrency: request.concurrency, values })));
+    const tried = yield* Effect.forEach(names, (name) => Effect.result(judged(source, { on: name, model: request.model, concurrency: request.concurrency, values, guesses })));
     const taken = tried.flatMap((one, at) => Result.isSuccess(one) ? [{ name: names[at] ?? "", ...one.success }] : []);
     const here = taken.filter(({ absent }) => absent === undefined);
     const refused = tried.flatMap((one, at) => Result.isFailure(one) ? [{ name: names[at] ?? "", no: one.failure }] : []);
@@ -165,7 +166,7 @@ const checked = (request: Request) => Effect.gen(function* () {
         `no harness is preferred here: give --on one of ${(here.length > 0 ? here : taken).map(({ name }) => name).join(", ")}`,
       ] };
   }
-  const { harness, warnings } = yield* judged(source, { on: request.on, model: request.model, concurrency: request.concurrency, values });
+  const { harness, warnings } = yield* judged(source, { on: request.on, model: request.model, concurrency: request.concurrency, values, guesses });
   return { ok: true, on: harness, ...(Object.keys(params).length === 0 ? {} : { params }), warnings };
 });
 
@@ -281,7 +282,7 @@ const saved = (request: Request): Effect.Effect<Reply, Refused> => Effect.gen(fu
   const source: Source = { graph: all, meta: entry.meta, from: name, includes: names, notes, inner };
   const declared = paramsOf(all, params ?? entry.meta["params"]);
   const values = opensOf(declared, all);
-  const here = yield* Effect.result(judged(source, { on, model, values: Object.keys(values).length === 0 ? undefined : values }));
+  const here = yield* Effect.result(judged(source, { on, model, guesses: Object.keys(values).length === 0 ? undefined : values }));
   // A graph that is no valid graph is refused; one that this machine would not launch is kept, with what the door said.
   if (Result.isFailure(here) && (here.failure.type === "graph_invalid" || here.failure.type === "graph_unreadable")) return yield* Effect.fail(here.failure);
   const unused = Object.keys(params ?? {}).filter((key) => !Object.hasOwn(declared, key));
@@ -332,7 +333,7 @@ const opensOf = (params: Readonly<Record<string, Param>>, graph: Json): Json => 
 const verdictOf = (source: Source, request: Request): Effect.Effect<Verdict> => {
   const open = opensOf(isObject(source.graph) ? paramsOf(source.graph, source.meta["params"]) : {}, isObject(source.graph) ? source.graph : {});
   const values = Object.keys(open).length === 0 ? undefined : open;
-  return Effect.map(Effect.result(judged(source, { on: request.on, model: request.model, values })), (done): Verdict =>
+  return Effect.map(Effect.result(judged(source, { on: request.on, model: request.model, guesses: values })), (done): Verdict =>
     Result.isSuccess(done)
       ? { ok: true, ...(done.success.warnings.length === 0 ? {} : { warnings: done.success.warnings }) }
       : { ok: false, ...done.failure.said });
