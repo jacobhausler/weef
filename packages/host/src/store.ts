@@ -68,8 +68,9 @@ export type Store = {
   readonly textsFor: (step: string, prompt: { readonly id: string; readonly key: string }, all: boolean) => readonly { readonly nth: number; readonly body: string }[];
   /** Whether the conversation of a key has had a text. */
   readonly isHad: (text: number, key: string) => boolean;
-  /** The keys whose conversation the store says has had this text. */
-  readonly hadKeys: (text: number) => readonly string[];
+  /** The keys whose conversation the store says has had this text, and what each `had` row says of the hand-over: `MARKED` for a
+   *  text handed to a session with its mark, the id of the prompt that carried it, or what a build before the mark wrote. */
+  readonly hadRows: (text: number) => readonly { readonly key: string; readonly prompt: string }[];
   readonly markHad: (text: number, key: string) => void;
   /** Every text of a step, oldest first. */
   readonly textsOf: (step: string) => readonly { readonly nth: number; readonly body: string }[];
@@ -79,6 +80,10 @@ export type Store = {
   /** Another number whenever another process has written since this store was opened. */
   readonly version: () => number;
 };
+
+/** What the `had` row of a text handed to a session while its agent was at work says: the text went out with its mark. A build
+ *  before the mark wrote `live` there, and such a row says only that the text was handed over. */
+export const MARKED = "marked";
 
 /** Raised by a change that an older build would misread. */
 const FORMAT = 2;
@@ -217,7 +222,7 @@ function storeOver(dir: string, db: DatabaseSync): Store {
   const texts = db.prepare("SELECT text.nth, body, prompt FROM text LEFT JOIN had ON had.nth = text.nth AND had.key = ? WHERE step = ? ORDER BY text.nth");
   const every = db.prepare("SELECT nth, body FROM text WHERE step = ? ORDER BY nth");
   const had = db.prepare("SELECT 1 FROM had WHERE nth = ? AND key = ?");
-  const hadOf = db.prepare("SELECT key FROM had WHERE nth = ?");
+  const hadOf = db.prepare("SELECT key, prompt FROM had WHERE nth = ?");
   const have = db.prepare("INSERT INTO had VALUES (?, ?, ?) ON CONFLICT DO NOTHING");
   const version = db.prepare("PRAGMA data_version");
   const waiting = (): readonly Command[] => left.all().map((row) => JSON.parse(String(row["body"])) as Command);
@@ -272,8 +277,8 @@ function storeOver(dir: string, db: DatabaseSync): Store {
       return its.map(({ nth, body }) => ({ nth: Number(nth), body: String(body) }));
     },
     isHad: (text, key) => had.get(text, key) !== undefined,
-    hadKeys: (text) => hadOf.all(text).map((row) => String(row["key"])),
-    markHad: (text, key) => { have.run(text, key, "live"); },
+    hadRows: (text) => hadOf.all(text).map((row) => ({ key: String(row["key"]), prompt: String(row["prompt"]) })),
+    markHad: (text, key) => { have.run(text, key, MARKED); },
     textsOf: (step) => every.all(step).map((row) => ({ nth: Number(row["nth"]), body: String(row["body"]) })),
     allow: (commands) => { atOnce(() => { for (const one of commands) allow.run(one.id, JSON.stringify(one)); }); },
     isAllowed: (id) => allowed.get(id) !== undefined,

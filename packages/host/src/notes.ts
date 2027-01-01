@@ -5,10 +5,10 @@ import type { StepView } from "@weefco/weef-core";
 import type { Adapter, Session } from "./adapter.ts";
 import { inRun } from "./places.ts";
 import { roundsSeen, type SeenRound } from "./rounds.ts";
-import type { Store } from "./store.ts";
+import { MARKED, type Store } from "./store.ts";
 /** read: an agent read it; unread: no agent did; unknown: the harness could not say. */
 export type Fate = "read" | "unread" | "unknown";
-/** `items` are those of a fan-out that are not known to have read it. */
+/** `items` are those of a fan-out that did not read it; `fate` is theirs when there are any. */
 export type TextLine = { readonly text: string; readonly fate: Fate; readonly items?: readonly number[] };
 /** The texts of a step that some agent is not known to have read, in words: `fate` says which of the two it is, and `items` those of a fan-out that did not read it. */
 export const unreadIn = (lines: readonly TextLine[] = []) => lines.flatMap(({ text, fate, items = [] }) => fate === "read" && items.length === 0 ? [] : [{ text: cut(text), fate, ...(items.length === 0 ? {} : { items }) }]);
@@ -23,7 +23,7 @@ export const noteOf = (nth: number, text: string, run: string): string =>
 /** Whether a line carries this full mark at its start, where the host puts it: `[note N tag] …`, also after the list dash of a prompt. */
 const carries = (text: string, mark: string): boolean => text.split("\n").some((line) => line.startsWith(`${mark} `) || line === mark || line.startsWith(`- ${mark} `));
 const base = (key: string): string => key.replace(/@\d+$/u, "");
-/** A step's texts with their fate: read when any agent of the step read it, unknown when any could not say, else unread. */
+/** A step's texts with their fate: read when an agent of the step read it; for a fan-out, the fate of the items that did not, unknown when any of them is. */
 export function textFates(store: Store, adapter: Adapter | undefined, dir: string, step: StepView): readonly TextLine[] {
   const texts = store.textsOf(step.id);
   if (texts.length === 0) return [];
@@ -40,31 +40,43 @@ export function textFates(store: Store, adapter: Adapter | undefined, dir: strin
     }
     return answers.get(id);
   };
+  const canRead = adapter?.talk?.read !== undefined;
   const fateOf = (mark: string, key: string, nth: number): Fate => {
     if (rounds === undefined) return "unknown";
-    const evidence: Fate[] = [];
-    // A text in a round of the step is read by a reply of that round, or of a later one in the same session: the session has the text.
-    const carried = rounds.flatMap((one, at) => base(one.key) === base(key) && carries(one.text, mark) ? [at] : []);
-    if (carried.length > 0) {
-      const read = carried.some((at) => {
-        const one = rounds[at] as SeenRound;
-        return one.replied || (one.session !== undefined && rounds.slice(at + 1).some((later) => later.replied && later.session === one.session));
-      });
-      evidence.push(read ? "read" : "unread");
+    const mine = rounds.flatMap((one, at) => base(one.key) === base(key) ? [{ one, at }] : []);
+    // A text in a round of the step is read by a reply of that round, or of a later round in the same session once the harness
+    // answered the round that carried the text itself: only then does that session hold the text for the rounds after it.
+    const carried = mine.filter(({ one }) => carries(one.text, mark));
+    if (carried.some(({ one, at }) => one.replied || (one.spoke && one.session !== undefined && rounds.slice(at + 1).some((later) => later.replied && later.session === one.session)))) return "read";
+    // What the sessions said and that had a reply; the host looks for the marks there, by the one rule where a mark stands.
+    const said: (readonly string[] | undefined)[] = [];
+    if (canRead) {
+      const sessions = new Map<string, Session>();
+      for (const { one } of mine) {
+        if (one.session === undefined) continue;
+        const to: Session = { id: one.session, ...(one.profile === undefined ? {} : { profile: one.profile }), ...(store.about.home === undefined ? {} : { home: store.about.home }) };
+        sessions.set(JSON.stringify(to), to);
+      }
+      for (const to of sessions.values()) {
+        const messages = messagesOf(to);
+        if (messages !== undefined && messages.some((message) => carries(message, mark))) return "read";
+        said.push(messages);
+      }
     }
-    for (const { key: of, session, profile } of rounds) {
-      if (base(of) !== base(key) || session === undefined || adapter?.talk?.read === undefined) continue;
-      const said = messagesOf({ id: session, ...(profile === undefined ? {} : { profile }), ...(store.about.home === undefined ? {} : { home: store.about.home }) });
-      if (said === undefined) evidence.push("unknown");
-      else if (said.some((message) => carries(message, mark))) evidence.push("read");
-    }
-    if (evidence.length > 0) return evidence.includes("read") ? "read" : evidence.includes("unknown") ? "unknown" : "unread";
-    // No round carries the mark and no session could say: a text that an older weef sent has no mark to look for, so the store only says that it was sent.
-    return store.hadKeys(nth).some((one) => base(one) === base(key)) ? "unknown" : "unread";
+    // The store says how each agent got the text: the id of the prompt that carried its mark, `MARKED` for a hand-over to a session
+    // while its agent was at work, or what a build that put no mark wrote.
+    const rows = store.hadRows(nth).filter((row) => base(row.key) === base(key));
+    const carrying = new Set(carried.map(({ one }) => one.id));
+    if (rows.some((row) => row.prompt !== MARKED && !carrying.has(row.prompt))) return "unknown";
+    if (carried.length === 0 && !rows.some((row) => row.prompt === MARKED)) return "unread";
+    // It went out with its mark and no reply came after it: unread when the sessions can say so, unknown when they cannot.
+    return canRead && said.length > 0 && said.every((messages) => messages !== undefined) ? "unread" : "unknown";
   };
   return texts.map(({ nth, body }, at) => {
     const fates = keys.map((key) => fateOf(marks[at] as string, key, nth));
+    const missed = fates.filter((fate) => fate !== "read");
     const items = step.items?.flatMap(({ index }, one) => fates[one] === "read" ? [] : [index]) ?? [];
-    return { text: body, fate: fates.includes("read") ? "read" : fates.includes("unknown") ? "unknown" : "unread", ...(items.length === 0 ? {} : { items }) };
+    const fate: Fate = missed.length === 0 ? "read" : missed.includes("unknown") ? "unknown" : "unread";
+    return { text: body, fate, ...(items.length === 0 ? {} : { items }) };
   });
 }

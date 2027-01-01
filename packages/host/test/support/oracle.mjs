@@ -26,11 +26,12 @@ if (Array.isArray(scripted)) {
 }
 
 say({ type: "session", id: session });
-record("user", prompt);
 if (entry.refused !== undefined) {
+  // A prompt the harness refuses never reaches the agent, so the session holds no message of it.
   say({ type: "end", error: entry.refused });
   process.exit(1);
 }
+record("user", prompt);
 if (entry.holds) setInterval(() => {}, 1 << 30);
 else {
   const waits = entry.waitsFor === undefined ? [] : Array.isArray(entry.waitsFor) ? entry.waitsFor : [entry.waitsFor];

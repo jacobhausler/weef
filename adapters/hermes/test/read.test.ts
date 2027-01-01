@@ -50,7 +50,7 @@ test("readIn gives the messages that had a model reply after them", () => {
   assert.deepEqual(readIn("c", dir), [], "a copy behind the last reply is not a message that had one");
 });
 
-test("a live text is not known before the model replies, and read after it", async (t: TestContext) => {
+test("a live text is unknown without books, unread before the model replies and read after it", async (t: TestContext) => {
   const at = home([agent("a")], { "a#0": waits("a"), "*": { answer: { ok: true } } });
   const gateway = standinGateway(at.script, String(at.env["HERMES_HOME"]));
   t.after(() => { gateway.down(); });
@@ -66,7 +66,7 @@ test("a live text is not known before the model replies, and read after it", asy
   };
   assert.deepEqual(await unread(), [{ text: "use the small font", fate: "unknown" }]);
   gateway.drain(steered.session, steered.text);
-  assert.deepEqual(await unread(), [{ text: "use the small font", fate: "unknown" }]);
+  assert.deepEqual(await unread(), [{ text: "use the small font", fate: "unread" }]);
   gateway.answer(steered.session);
   assert.deepEqual(await unread(), []);
   at.letGo("a");
