@@ -46,6 +46,7 @@ test("a stop ends what its agents left in all of their sessions, and nothing tha
   at.letGo("a");
   await at.until(run, ({ a }) => a?.state === "done");
   assert.deepEqual(at.gateway.calls, [], "the gateway was asked for a step that ended by itself");
+  await sleep(1500);
   const server = at.gateway.leave(at.sessionOf("a"));
   assert.deepEqual(await at.stop(run), []);
   await areGone(...mine.map(({ pid }) => pid));
@@ -69,11 +70,9 @@ test("a gateway that is away, refuses, or hangs half way holds up no stop, and t
     const notes = await at.stop(run);
     at.gateway.slow = false;
     assert.ok(Date.now() - began < 15_000, `the stop took ${String(Date.now() - began)} ms`);
-    // The agent that was started last is asked for first.
-    const [first, last] = at.sessionOf("a") === logOf(at.script)[0]?.session ? [a, b] : [b, a];
-    assert.equal(lives(first.pid), true);
-    assert.equal(lives(last.pid), what !== "hangs");
-    assert.equal(notes.length, what === "hangs" ? 1 : 2, JSON.stringify(notes));
+    // The agent that was started last comes first.
+    assert.deepEqual([lives(a.pid), lives(b.pid)], [true, what !== "hangs"]);
+    assert.deepEqual(notes.map(({ step }) => step).sort(), what === "hangs" ? ["a"] : ["a", "b"]);
     for (const { why } of notes) assert.match(why, { away: /gateway absent|no gateway/iu, refuses: /^could not end 1 of its commands: proc_\w+ \(sleep 300\): denied$/u, hangs: /did not answer in 9 s/u }[what]);
   }));
 });

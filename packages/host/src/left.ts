@@ -56,8 +56,11 @@ export function enderOf(dir: string, adapter: Adapter, home: string | undefined)
   const sent = (): readonly Sent[] => sentIn(root, known);
   const at = (id: string, file = ""): string => join(roundIn(root, id), file);
   const mark = (id: string): void => { writeFileSync(at(id, LEFT), ""); };
-  /** What is started in the session of a round later than this is not the round's. */
-  const endOf = (id: string): number => timeOf(at(id), "exit") ?? (timeOf(at(id), CUT, "stdout", "pid") ?? Date.now()) + LIMIT_MS;
+  /** What is started in the session of a round later than this is not the round's. A disk may tell the time in whole seconds. */
+  const endOf = (id: string): number => {
+    const over = timeOf(at(id), "exit");
+    return over === undefined ? (timeOf(at(id), CUT, "stdout", "pid") ?? Date.now()) + LIMIT_MS : over + 1000;
+  };
   /** The run as it is stored, and what it wants. */
   let stored: Run | undefined;
   let was: Pick<Want, "prompts" | "waiting"> = { prompts: [], waiting: [] };
