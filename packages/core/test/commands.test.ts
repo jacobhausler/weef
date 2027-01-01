@@ -721,16 +721,27 @@ test("an edited consolidate step is asked to fold the answers that its fan-out h
 });
 
 test("an edited consolidate step asks nobody when its fan-out has failed, and that stays as it ended", () => {
-  for (const [caught, comesTo] of [[{}, "failed"], [{ on_fail: "skip" }, "skipped"]] as const) {
+  const FAILED = "consolidate source failed: fan-out fan";
+  for (const [caught, beside, fanIs, tallyIs, error] of [
+    [{}, [], "failed", "failed", `${FAILED} failed`], [{ on_fail: "skip" }, [], "skipped", "skipped", undefined], [{ on_fail: "skip" }, ["ctx"], "skipped", "failed", `${FAILED} skipped`],
+  ] as const) {
     const world = new World({ name: "fold", nodes: [
       { id: "fan", type: "agent", goal: "do {item}", fanout: { goal: "do {item}", items: ["p", "q"], quorum: 2 }, ...caught },
-      agent("tally", { after: ["fan"], consolidate: { from: "fan", batch: 1 } }),
+      ...beside.map((id) => agent(id)), agent("tally", { after: ["fan", ...beside], consolidate: { from: "fan", batch: 1 } }),
     ], result: "tally" });
+    for (const id of beside) world.end(`${id}#0`);
     world.end("fan#0", { ok: 0 }).end("tally#1").end("fan#1", "dies");
     const fan = world.record("fan");
+    const comesTo = (): void => {
+      assert.deepEqual([world.atWork, world.state("fan"), world.state("tally"), world.record("tally")["error"]], [[], fanIs, tallyIs, error]);
+      assert.deepEqual(world.record("fan"), fan);
+      assert.equal(world.view.state === "over" && world.view.verdict, tallyIs === "failed" ? "failed" : "done");
+    };
     world.amend((graph) => { goalOf(graph, "tally", "another way"); }, ["tally", "fan"]);
-    assert.deepEqual([world.atWork, world.state("fan"), world.state("tally")], [[], comesTo, comesTo]);
-    assert.deepEqual(world.record("fan"), fan);
+    comesTo();
+    if (fanIs === "failed" || tallyIs === "skipped") continue;
+    assert.deepEqual(steps(world.tell({ do: "retry" })), ["tally"]);
+    comesTo();
   }
 });
 

@@ -78,6 +78,20 @@ test("a failed fan-out behind a consolidate step keeps main's source failure", (
   assert.deepEqual((tally["output"] as Row)["missing"], ["fan-out fan failed"]);
 });
 
+test("a consolidate step whose fan-out was skipped fails when another step before it ran, and is skipped when none did", () => {
+  for (const runs of [true, false]) {
+    const got = play([
+      agent("route"), agent("late"),
+      { ...fan(["a", "b"]), after: ["route"], when: "out.route.go == true", skip_ok: true },
+      agent("ctx", { after: ["late"], when: "out.late.go == true", skip_ok: true }),
+      fold({ after: ["fan", "ctx"] }),
+    ], { route: says({ go: false }), late: says({ go: runs }, { sleep_before: 5 }), ctx: says({ rules: 1 }) });
+    const tally = got.rows["fold"] ?? {};
+    assert.deepEqual([got.rows["fan"]?.["status"], tally["status"], tally["error"], got.verdict],
+      runs ? ["skipped", "failed", "consolidate source failed: fan-out fan skipped", "failed"] : ["skipped", "skipped", undefined, "done"]);
+  }
+});
+
 test("a consolidate step whose fan-out lost an item but whose batches took every answer in stays done", () => {
   const got = play([fan(["a", "b", "c"]), fold()],
     { "fan#0": says({ i: 0 }), "fan#1": { exit: 1 }, "fan#2": says({ i: 2 }), fold: says({ folded: true }) });

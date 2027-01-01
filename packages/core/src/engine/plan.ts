@@ -348,8 +348,9 @@ export function plan(
       // Under a cap it is settled when it has had a batch, and has not started otherwise.
       if (capped() && (cell?.planned.length ?? 0) === 0) continue;
       const sourceState = states.get(source);
-      if (sourceState === "failed") {
-        commit(node, preconditionRecord(node, [`fan-out ${source} failed`], "consolidate source failed: "));
+      // One that was skipped leaves nothing to fold either; the step is skipped too when all before it are.
+      if (sourceState === "failed" || (sourceState === "skipped" && noneToCome(node))) {
+        commit(node, preconditionRecord(node, [`fan-out ${source} ${sourceState}`], "consolidate source failed: "));
         return true;
       }
       if (!served(sourceState)) continue;
