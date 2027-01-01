@@ -470,3 +470,30 @@ test("a profile reference on a host without profiles is refused as the text is w
   assert.equal(card.check.ok, false, JSON.stringify(card));
   assert.match(card.check.error, /profile '\{run\.who\}' cannot be used: this host has \[\]/u);
 });
+
+test("what a value says is data: a question with `{run.*}` in it starts, and is what the step gets", async () => {
+  const at = atWith();
+  const asked = 'why does {run.*} fail, and {run.y}, and "{run."?\n{x} }{';
+  const size = { kind: "tune", domain: ["s", "l"], default: "s" };
+  const graphs = {
+    plain: { nodes: [{ id: "e", type: "echo", output: "asked: {run.q}" }, { id: "a", type: "agent", goal: "Answer {run.q}" }] },
+    contract: { run_context: { required: ["q"] }, nodes: [{ id: "e", type: "echo", output: "asked: {run.q}" }, { id: "g", type: "gate", question: "{run.q}", options: ["{run.q}", "no"] }] },
+    byCase: { params: { q: { kind: "pin" }, size }, nodes: [{ id: "e", type: "echo", output: "none", by: { size: { s: { output: "asked: {run.q}" } } } }, { id: "a", type: "agent", goal: "none", by: { size: { s: { context: "{run.q}" } } } }] },
+  };
+  for (const [key, graph] of Object.entries(graphs)) {
+    const name = key.toLowerCase();
+    await at.ok("save", name, at.file(`${name}.json`, { name, ...graph }));
+    const { run } = await at.ok("run", "--from", name, "--values", JSON.stringify({ q: asked }));
+    const { view } = await at.ok("wait", String(run), "--detail");
+    assert.equal(stepOf(view, "e")?.["output"], `asked: ${asked}`, name);
+  }
+  // The same text written by the author is his mistake, wherever he wrote it and whatever the values are.
+  for (const nodes of [
+    [{ id: "a", type: "agent", goal: "why {run.*}? {run.q}" }],
+    [{ id: "a", type: "agent", goal: "{run.q}", by: { size: { s: { goal: "why {run.*}?" } } } }],
+  ]) {
+    const { code, out } = await at.weef("run", at.file("wrong.json", { name: "wrong", params: { q: { kind: "pin" }, size }, nodes: [...nodes, { id: "z", type: "agent", goal: "{run.q} {run.size}" }] }), "--values", '{"q":"v"}', "--dry-run");
+    assert.equal(code, 2, JSON.stringify(out));
+    assert.match(out.refused.error, /\{run\.\*\}|'\*'/u);
+  }
+});
