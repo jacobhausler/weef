@@ -27,7 +27,7 @@ export const WORDS = {
   accept: 'amend: the finished steps that may run again, or ["*"] for all.',
   step: "kill, steer: the step whose agent or command is ended, or whose agents get the text.",
   text: "steer: what the agents of the step are to know, those at work and those that start later.",
-  whole: "retry: run a failed fan-out whole, and not only its failed items.",
+  whole: "retry: run a failed fan-out whole, and not only its failed items; a consolidate step that runs again asks every one of its batches.",
   revision: "amend, release, steer, kill, retry: the revision of the run that the sender saw, as status and wait show it; give it before the gate or step, as for release and steer every word behind them is the answer or the text. A command sent for another revision is refused with `stale_revision` and changes nothing else; amend --dry-run checks it too. Left out, the command is carried out as it comes. stop takes none.",
   detail: "status, wait: every step in full, with what each step that has an answer output, and the file it is in. With or without it, each text under `unread` of a step has a `fate`: `unread` when it was not read, `unknown` when the harness cannot say.",
   limit: "list: how many of the newest runs, 50 when nobody says. Older ones that are not over are on it too; `more` is how many others there are, all of them over.",

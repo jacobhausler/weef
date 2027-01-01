@@ -138,14 +138,22 @@ export default test<Act, undefined, { run: typeof run }>({
     assert(folded.every((key) => servedItems.includes(key)), "batch-reads-answers", `asked to fold ${folded.join()}, answered ${servedItems.join()}`);
     assert(new Set(folded).size === folded.length, "folded-once", `an item is in two batches: ${folded.join()}`);
     const { tally } = records;
-    if (tally?.status === "done") {
-      const kept = batches.filter((batch) => ended(batch.key) === "done").flatMap((batch) => batch.folds);
-      const { consolidated, missing } = tally.output as { consolidated: number; missing: number[] };
-      const lost = items.map((child) => child.key).filter((key) => !kept.includes(key));
-      assert(batches.every((batch) => batch.end !== undefined), "tally-waits", "the tally landed before its batches ended");
-      assert(folded.length === servedItems.length, "every-answer-is-folded", `folded ${folded.join()}, answered ${servedItems.join()}`);
-      assert(consolidated === kept.length && missing.map((index) => `fan#${String(index)}`).join() === lost.sort().join(), "tally-is-true",
-        `kept ${kept.join()}, recorded ${JSON.stringify(tally.output)}`);
+    const kept = batches.filter((batch) => ended(batch.key) === "done").flatMap((batch) => batch.folds);
+    if (tally !== undefined) {
+      const out = (tally.output ?? {}) as { readonly consolidated?: unknown; readonly missing?: unknown };
+      if (tally.status === "failed" && !(typeof out.consolidated === "number" && Array.isArray(out.missing))) {
+        assert(tally.errorClass === "precondition" && String(tally.error).startsWith("consolidate source failed:"), "source-failure-says-why", JSON.stringify(tally));
+      } else {
+        assert(typeof out.consolidated === "number" && Array.isArray(out.missing), "tally-is-true", `no tally in ${JSON.stringify(tally.output)}`);
+        const lost = items.map((child) => child.key).filter((key) => !kept.includes(key));
+        const lostAnswers = servedItems.filter((key) => !kept.includes(key));
+        assert(batches.every((batch) => batch.end !== undefined), "tally-waits", "the tally landed before its batches ended");
+        assert(folded.length === servedItems.length, "every-answer-is-folded", `folded ${folded.join()}, answered ${servedItems.join()}`);
+        assert(out.consolidated === kept.length && (out.missing as number[]).map((index) => `fan#${String(index)}`).join() === lost.sort().join(), "tally-is-true",
+          `kept ${kept.join()}, recorded ${JSON.stringify(tally.output)}`);
+        const expected = lostAnswers.length === 0 ? "done" : kept.length === 0 ? "failed" : "partial";
+        assert(tally.status === expected, "tally-says-what-it-took", `answered ${servedItems.join()}, kept ${kept.join()}, recorded ${JSON.stringify(tally)}`);
+      }
     }
 
     for (const id of ["draft", "fan"] as const) {
@@ -161,7 +169,7 @@ export default test<Act, undefined, { run: typeof run }>({
       assert(!worked || JSON.stringify(receipts) === JSON.stringify([receipt]), "receipt-is-the-file", `${id} left ${JSON.stringify(text)}, receipted ${JSON.stringify(receipts)}`);
     }
 
-    if (records.ask !== undefined) {
+    if (records.ask?.status === "done") {
       const { answer } = records.ask.output as { answer: string };
       const given = children.find((child) => child.key === "ask#0")?.end?.output as { answer: string } | undefined;
       assert(answer === given?.answer && answer in ARMS, "answer-stands", `answered ${JSON.stringify(given)}, recorded ${JSON.stringify(records.ask)}`);
@@ -180,7 +188,8 @@ export default test<Act, undefined, { run: typeof run }>({
     assert(again === verdict, "verdict-stands", `closed ${verdict}, then decided ${String(again)}`);
     const deaths = children.filter(({ key }) => !["fan", "tally"].includes(nodeOf(key)) && ended(key) === "failed").map(({ key }) => key);
     const unproven = (["draft", "fan"] as const).filter((id) => records[id]?.status === "failed");
-    const right = deaths.length === 0 && unproven.length === 0 ? "done" : "failed";
+    const short = records.tally !== undefined && records.tally.status !== "done";
+    const right = deaths.length === 0 && unproven.length === 0 && !short ? "done" : "failed";
     assert(verdict === right, "right-verdict", `closed ${verdict} over ${JSON.stringify([...deaths, ...unproven])}`);
     assert(verdict === "failed" || records.last?.status === "done", "done-has-a-result", JSON.stringify(records.last));
   },

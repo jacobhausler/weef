@@ -166,7 +166,7 @@ export function lintWarnings(baked: Dict, env: ValidateEnv, waits: NodeCtx["wait
         out.push({
           node: nid,
           field: "inputs",
-          msg: `consolidate step ${pyRepr(step)} lists ${pyRepr(ref)} under inputs, but ${why} and has no output when the fan-out starts — the inputs read fails, no batch starts, and the run ends done with verdict consolidated_partial; leave ${pyRepr(head)} out of inputs, the batches get the fan-out's items anyway`,
+          msg: `consolidate step ${pyRepr(step)} lists ${pyRepr(ref)} under inputs, but ${why} and has no output when the fan-out starts — the inputs read fails, no batch starts, and the step fails with nothing taken in; leave ${pyRepr(head)} out of inputs, the batches get the fan-out's items anyway`,
         });
       }
     }

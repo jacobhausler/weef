@@ -47,10 +47,11 @@ test("a wake that ends a straggler asks for the next one, which closes the fan",
   assert.deepEqual([run.running().map(({ key }) => key), statuses()], [["slow#0", "next#0"], { f: "done" }]);
 });
 
-test("a consolidate node whose inputs cannot be read names every item missing", async () => {
+test("a consolidate node whose inputs cannot be read fails, says so, and names every item missing", async () => {
   const { run, statuses } = await play([fan("f"), agent("fold", { after: ["f"], consolidate: { from: "f", batch: 2 }, inputs: ["f.items"] })], [done("f#0", "f#1"), {}]);
-  assert.deepEqual([statuses(), run.verdict], [{ f: "done", fold: "done" }, "done"]);
-  assert.deepEqual((run.checkpoint.records["fold" as never] as { output: JsonObject }).output["missing"], [0, 1]);
+  assert.deepEqual([statuses(), run.verdict], [{ f: "done", fold: "failed" }, "failed"]);
+  const fold = run.checkpoint.records["fold" as never] as unknown as { errorClass?: string; error?: string; output?: JsonObject };
+  assert.deepEqual([fold.errorClass, fold.error, fold.output?.["missing"]], ["precondition", "no item was taken in: inputs: f.items not resolvable", [0, 1]]);
 });
 
 test("an aborted run closes every fan it had started", async () => {

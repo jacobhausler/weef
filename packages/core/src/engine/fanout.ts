@@ -267,6 +267,17 @@ export function closedRows(record: NodeRecord): readonly FanoutRow[] {
   return Array.isArray(rows) ? rows as unknown as readonly FanoutRow[] : [];
 }
 
+/** The same rows as the items they were. How long an item ran is not in its row, and neither is what it cost: the step's
+ *  record has the sum. */
+export function closedItems(record: NodeRecord): ReadonlyMap<number, FanoutItem> {
+  return new Map(closedRows(record).map(({ item, status, error_class: errorClass, error, output, attempts, remaining, ...rest }, index) => [index, {
+    kind: "child", item, status, ms: null, ...servedOf(rest),
+    ...(errorClass === undefined ? {} : { errorClass }), ...(error === undefined ? {} : { error }),
+    ...(output === undefined ? {} : { output }), ...(attempts === undefined ? {} : { attempts }),
+    ...(remaining === undefined ? {} : { remaining }),
+  }]));
+}
+
 export function childItemRow(items: readonly JsonValue[], index: number, disposed: Settled,
   ms: number | null): FanoutItem {
   return {
@@ -304,6 +315,11 @@ export function drainCancelledItemRow(item: JsonValue, snapshot: CancelSnapshot)
       ? {}
       : { output: snapshot.harvest.output, remaining: snapshot.harvest.remaining }),
   };
+}
+
+/** How the children of one step died, in its error: what does not fit there is in the row of each. */
+export function deathsSaid(deaths: readonly { readonly which: string; readonly error: string | undefined }[]): string {
+  return deaths.map(({ which, error }) => error === undefined ? which : `${which} ${error.slice(0, 300)}`).join("; ").slice(0, 900);
 }
 
 // Cancelled rows are out of the failure math and quorum denominator; the record holds no answer list, so `merged`
@@ -360,14 +376,12 @@ function fanoutOutcome(plan: FanoutPlan, stamp: RecordStamp, rows: ReadonlyMap<n
     const detail = ordered
       .map((row, index) => ({ index, row }))
       .filter(({ row }) => itemStatus(row) !== "done" && itemClass(row) !== "cancelled")
-      .map(({ index, row }) => `[${String(index)}] ${(row.error ?? "").slice(0, 300)}`);
+      .map(({ index, row }) => ({ which: `[${String(index)}]`, error: row.error }));
     return {
       status: "failed",
       output: { all_results: allResults },
       ...stamp,
-      error: `${String(failed.length)}/${String(plan.total)} items failed: ${detail
-        .join("; ")
-        .slice(0, 900)}`,
+      error: `${String(failed.length)}/${String(plan.total)} items failed: ${deathsSaid(detail)}`,
     };
   }
   return {
