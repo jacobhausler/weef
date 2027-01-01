@@ -2,18 +2,19 @@
 // `Origin`, a session resumed before its prompt, and one prompt for each `input_id`.
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import type { Duplex } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
+import { lives } from "../support.ts";
 
 const PROTOCOL = "hermes-gateway-v1";
 const TICKET = "hermes-gateway-ticket.";
 
 type Fields = Record<string, unknown>;
-type Chat = { running: boolean; generation: number };
+type Chat = { readonly running: boolean; readonly generation: number; readonly sinceMs?: number | undefined };
 /** One prompt that a session took. */
 export type Heard = { readonly session: string; readonly id: string; readonly text: string };
 /** A command in the background of a session, as `process.list` shows it beside its `pid`. */
@@ -22,8 +23,9 @@ type Left = { readonly session: string; readonly pid: number; readonly row: Fiel
 export type StandinGateway = {
   readonly up: () => Promise<void>;
   readonly down: () => void;
-  /** Makes a session, or changes whether it is in a turn. */
-  readonly chat: (id: string, running: boolean) => void;
+  /** Makes a session, or changes whether it is in a turn. That of an agent goes on without the agent then, as it does while somebody looks at it. */
+  readonly chat: (id: string, running: boolean, sinceMs?: number) => void;
+  readonly isRunning: (id: string) => boolean;
   /** A compaction that went on in a new session: who resumes the old one is given the new one, which has its commands. */
   readonly goesOn: (old: string, next: string) => void;
   /** Leaves a command in the background of a session, with its row as it is but for `more`. */
@@ -65,7 +67,12 @@ export function standinGateway(script: string, home: string): StandinGateway {
   let server: Server | undefined;
 
   /** The session of an agent is one that the stand-in `hermes` made. It works for as long as its process does. */
-  const chatOf = (id: string): Chat | undefined => chats.get(id) ?? (existsSync(join(`${script}.sessions`, id)) ? { running: true, generation: 1 } : undefined);
+  const chatOf = (id: string): Chat | undefined => {
+    const file = join(`${script}.sessions`, id);
+    if (chats.has(id) || !existsSync(file)) return chats.get(id);
+    const { prompts, pid, sinceMs } = JSON.parse(readFileSync(file, "utf8")) as { prompts: readonly string[]; pid: number; sinceMs: number };
+    return { running: lives(pid), generation: prompts.length, sinceMs };
+  };
 
   const no = (reason: string): never => { throw new Error(reason); };
   const only = (params: Fields, ...names: readonly string[]): void => {
@@ -81,7 +88,7 @@ export function standinGateway(script: string, home: string): StandinGateway {
       case "session.resume":
         only(params, "session_id", "omit_messages");
         resumed.add(session);
-        return { session_id: session, stored_session_id: session, running: chat.running, execution_generation: chat.generation, pending: [] };
+        return { session_id: session, stored_session_id: session, running: chat.running, turn_started_at: chat.running && chat.sinceMs !== undefined ? chat.sinceMs / 1000 : null, execution_generation: chat.generation, pending: [] };
       case "prompt.submit": {
         only(params, "session_id", "text", "input_id", "queued", "unattended");
         const { text, input_id: id } = params;
@@ -101,6 +108,13 @@ export function standinGateway(script: string, home: string): StandinGateway {
         if (!chat.running) return { status: "rejected", execution_generation: generation };
         steered.push({ session, text });
         return { status: "queued", execution_generation: generation };
+      }
+      case "session.interrupt": {
+        only(params, "session_id", "execution_generation");
+        if (params["execution_generation"] !== chat.generation) no("stale_generation");
+        // It is told at once, and is over when the tool call that it is at is.
+        setTimeout(() => { if (chatOf(session)?.generation === chat.generation) gateway.chat(session, false); }, 300);
+        return { execution_state: chat.running ? "running" : "idle", execution_generation: chat.generation };
       }
       case "process.list":
       case "process.kill": {
@@ -130,10 +144,11 @@ export function standinGateway(script: string, home: string): StandinGateway {
       return one;
     },
     refuse: (method, reason) => { if (reason === undefined) refused.delete(method); else refused.set(method, reason); },
-    chat: (id, running) => {
-      const { generation, running: was } = chats.get(id) ?? { generation: 0, running: false };
-      chats.set(id, { running, generation: running && !was ? generation + 1 : generation });
+    chat: (id, running, sinceMs) => {
+      const { generation, running: was } = chatOf(id) ?? { generation: 0, running: false };
+      chats.set(id, { running, generation: running && !was ? generation + 1 : generation, sinceMs });
     },
+    isRunning: (id) => chatOf(id)?.running === true,
     up: async () => {
       server = createServer();
       server.on("upgrade", ({ url, headers }, socket: Duplex) => {

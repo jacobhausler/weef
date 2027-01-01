@@ -107,6 +107,7 @@ known = flags.resume === undefined ? { prompts: [], input: 0, cached: 0, maxTurn
 process.stderr.write(`Session: ${session}\n`);
 
 known.prompts.push(prompt);
+Object.assign(known, { pid: process.pid, sinceMs: started });
 const step = key.replace(/#\d+(@\d+)?$/u, "");
 const item = key.replace(/@\d+$/u, "");
 const names = [key, ...(runs === undefined ? [] : [item]), step, "*"];

@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { setTimeout as sleep } from "node:timers/promises";
 import { Unreached, type EndedSession, type Session, type Talk } from "@weefco/weef";
 import { hermesBin, homeOf, homeOr } from "./homes.ts";
 
@@ -16,6 +17,9 @@ const LIMIT_MS = 30_000;
 
 /** How long ending what sessions left may take: a slow gateway slows no step or command past the host's own limit. */
 const LEFT_MS = 9_000;
+
+/** How long turns that were interrupted may take to be over, all of them together. */
+const TURNS_MS = 3_000;
 
 const placeOf = ({ home, profile }: Session): string => homeOf(homeOr(home), profile);
 
@@ -40,14 +44,19 @@ export const prompt: Talk["prompt"] = (to, message, queue) => {
 
 const whyOf = (cause: unknown): string => cause instanceof Error && cause.message !== "" ? cause.message : String(cause);
 
-/** Ends the background commands of these sessions, one session after the other over one connection for each home, and the homes side by side. */
+/** Ends what the agents of these sessions have going on in the gateway, their turns and their background commands: one session after the
+ *  other over one connection for each home, and the homes side by side. */
 export const endLeft: NonNullable<Talk["endLeft"]> = async (sessions) => {
   const places = new Map<string, EndedSession[]>();
   for (const one of sessions) places.set(placeOf(one), [...(places.get(placeOf(one)) ?? []), one]);
   const all = await Promise.all([...places].map(async ([place, mine]) => {
     const whys = new Map<string, string | undefined>();
     const lost = await connected(place, async (call) => {
-      for (const one of mine) whys.set(one.id, await endIn(call, one).catch(whyOf));
+      const turns = new Map<string, Turn>();
+      for (const one of mine) whys.set(one.id, await endIn(call, one, turns).catch(whyOf));
+      // The tool call that an interrupted turn is at may start a command yet.
+      const end = Date.now() + TURNS_MS;
+      for (const [id, turn] of turns) whys.set(id, await endAfter(call, id, turn, end).catch(whyOf));
     }, LEFT_MS).catch(whyOf);
     return mine.map(({ id }) => {
       const why = whys.has(id) ? whys.get(id) : lost;
@@ -57,33 +66,72 @@ export const endLeft: NonNullable<Talk["endLeft"]> = async (sessions) => {
   return all.flat();
 };
 
-/** Ends the commands of one session, each with its scope, and says which it could not end. */
-async function endIn(call: Call, { id, beforeMs }: EndedSession): Promise<string | undefined> {
-  const refusal = (cause: unknown): string => {
-    // The gateway itself is gone, or hangs.
-    if (!(cause instanceof No) || cause.reason === undefined) throw cause;
-    return cause.reason;
-  };
-  // Hermes lets a session go when its client ends, and lists nothing for one that nobody has resumed.
-  const resumed = await call("session.resume", { session_id: id, omit_messages: true }).catch(refusal);
-  // It has no such session any more, and so nothing of it.
-  if (resumed === "not_found") return undefined;
-  if (typeof resumed === "string") return `the gateway refused session.resume: ${resumed}`;
-  const { session_id } = resumed;
+/** A turn of an agent that was interrupted, and when it was last seen to go on. */
+type Turn = { readonly generation: unknown; readonly seenMs: number };
+
+/** The word with which the gateway refused a call. That it is gone or hangs is none. */
+const refusal = (cause: unknown): string => {
+  if (!(cause instanceof No) || cause.reason === undefined) throw cause;
+  return cause.reason;
+};
+
+/** Hermes lets a session go when its client ends, and lists nothing for one that nobody has resumed. One that it has no more is undefined. */
+async function resumed(call: Call, id: string): Promise<Fields | undefined> {
+  const said = await call("session.resume", { session_id: id, omit_messages: true }).catch(refusal);
+  if (typeof said !== "string") return said;
+  if (said === "not_found") return undefined;
+  throw new No(`the gateway refused session.resume: ${said}`);
+}
+
+/** Interrupts the turn of a session that began before `beforeMs`, which goes to `turns`, and ends its commands. */
+async function endIn(call: Call, { id, beforeMs }: EndedSession, turns: Map<string, Turn>): Promise<string | undefined> {
+  const session = await resumed(call, id);
+  if (session === undefined) return undefined;
+  const { session_id, running, execution_generation: generation, turn_started_at: startedS } = session;
+  const undated = running === true && typeof startedS !== "number";
+  if (undated) return endCommands(call, session_id, beforeMs, "its turn goes on, and Hermes does not say when that began, so it may be somebody else's");
+  if (running !== true || Number(startedS) * 1000 >= beforeMs) return endCommands(call, session_id, beforeMs);
+  // While its own turn goes on, all that there is in the session is of the agent.
+  const seenMs = Date.now();
+  const said = await call("session.interrupt", { session_id, execution_generation: generation }).catch(refusal);
+  // That turn is over.
+  if (said === "stale_generation") return endCommands(call, session_id, seenMs);
+  if (typeof said === "string") return endCommands(call, session_id, seenMs, `its turn goes on: the gateway refused session.interrupt: ${said}`);
+  turns.set(id, { generation, seenMs });
+  return endCommands(call, session_id, seenMs);
+}
+
+/** Waits for the end of an interrupted turn, and ends what it has started until then. */
+async function endAfter(call: Call, id: string, { generation, seenMs }: Turn, endMs: number): Promise<string | undefined> {
+  for (let lastMs = seenMs; ; await sleep(100)) {
+    const session = await resumed(call, id);
+    if (session === undefined) return undefined;
+    // By now somebody else's turn goes on.
+    if (session["execution_generation"] !== generation) return endCommands(call, session["session_id"], lastMs);
+    lastMs = Date.now();
+    if (session["running"] !== true) return endCommands(call, session["session_id"], lastMs);
+    if (lastMs >= endMs) return endCommands(call, session["session_id"], lastMs, "its turn was interrupted and still goes on");
+  }
+}
+
+/** Ends the commands of a session that were started by then, each with its scope, and says which it could not end, after `turn`. */
+async function endCommands(call: Call, session_id: unknown, untilMs: number, turn?: string): Promise<string | undefined> {
   const { processes } = await call("process.list", { session_id });
   if (!Array.isArray(processes)) throw new Error("the gateway gave no list of processes");
   const notes: string[] = [];
   for (const { session_id: process_id, command, started_epoch: startedS } of processes as readonly Fields[]) {
     const note = (why: string): void => { notes.push(`${String(process_id)} (${String(command).slice(0, 80)}): ${why}`); };
     if (typeof startedS !== "number" || startedS <= 0) { note("Hermes does not say when it was started, so it may be somebody else's"); continue; }
-    if (startedS * 1000 > beforeMs) continue;
+    if (startedS * 1000 > untilMs) continue;
     const killed = await call("process.kill", { session_id, process_id }).catch(refusal);
     if (killed === "process_not_found") continue;
     if (typeof killed === "string") { note(killed); continue; }
     const { status, error, scope_stop_failed: scope } = killed;
     if (status !== "killed" && (status !== "already_exited" || scope)) note(String(error ?? (scope ? `its scope ${String(scope)} did not stop` : status)));
   }
-  return notes.length === 0 ? undefined : `could not end ${String(notes.length)} of its commands: ${notes.join("; ")}`;
+  const commands = notes.length === 0 ? [] : [`could not end ${String(notes.length)} of its commands: ${notes.join("; ")}`];
+  const whys = [...(turn === undefined ? [] : [turn]), ...commands];
+  return whys.length === 0 ? undefined : whys.join("; ");
 }
 
 /** Hands a text to the turn a session is in the middle of, which reads it after the tool call it is at. */

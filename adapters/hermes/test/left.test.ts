@@ -1,5 +1,6 @@
-// What an agent left in the background of its session: the gateway ends it when weef cuts the agent off or stops the run, or the reply
-// and `status` name the step and say why not. Of a session that somebody went on in, and of any other, it ends nothing.
+// What an agent left in the background of its session, and the turn that it is in: the gateway ends them when weef cuts the agent off or
+// stops the run, or the reply and `status` name the step and say why not. What somebody went on with in the session, or has in any other,
+// lives on.
 import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -53,6 +54,35 @@ test("a stop ends what its agents left in all of their sessions, and nothing tha
   assert.ok(lives(other.pid) && lives(server.pid));
 });
 
+test("the turn of an agent that somebody looks at is ended too, with all that it starts until it is over", async (t) => {
+  const at = await leaving(t, [agent("a")], { a: waits("a") });
+  const run = await at.start();
+  await at.starts(1);
+  const session = at.sessionOf("a");
+  at.gateway.chat(session, true, Date.now());
+  const turn = setInterval(() => { if (at.gateway.isRunning(session)) at.gateway.leave(session); }, 50);
+  t.after(() => { clearInterval(turn); });
+  await sleep(200);
+  assert.deepEqual(await at.stop(run), []);
+  await sleep(500);
+  assert.ok(at.gateway.left.size > 3 && !at.gateway.isRunning(session));
+  await areGone(...[...at.gateway.left].map(({ pid }) => pid));
+});
+
+test("what an agent left is ended by a later try, and the turn in which it was asked again is left alone", async (t) => {
+  const at = await leaving(t, [agent("a", { timeout: 2, retry: { transient: 0, bounded: 1 } }), agent("b")], { a: [waits("a"), waits("a")], b: waits("b") });
+  const run = await at.start();
+  await at.starts(2);
+  const first = at.gateway.leave(at.sessionOf("a"));
+  at.gateway.refuse("process.kill", "denied");
+  while ((await at.starts(3)).length < 3);
+  const second = at.gateway.leave(at.sessionOf("a"));
+  at.gateway.refuse("process.kill", undefined);
+  assert.equal((await at.say("kill", run, "b")).code, 0);
+  await areGone(first.pid);
+  assert.ok(lives(second.pid) && at.gateway.isRunning(at.sessionOf("a")) && !at.gateway.calls.includes("session.interrupt"));
+});
+
 test("a gateway that is away, refuses, or hangs half way holds up no stop, and the steps that it did not get to are named", async (t) => {
   await Promise.all((["away", "refuses", "hangs"] as const).map(async (what) => {
     const at = await leaving(t, [agent("a"), agent("b")], { a: waits("a"), b: waits("b") });
@@ -91,13 +121,19 @@ test("a stop names only the step of a profile whose gateway is away", async (t) 
   assert.equal(verdict(await at.status(run)), "stopped");
 });
 
-test("one command or session that cannot be ended keeps no other from it, and what is gone is no failure", async (t) => {
-  const at = await leaving(t, [agent("a")], {});
+/** The adapter asked by itself, with what these sessions have from before this moment, or a second from now. */
+function asking(t: TestContext, at: Awaited<ReturnType<typeof leaving>>) {
   for (const name of ["WEEF_HERMES_BIN", "WEEF_STANDIN"]) {
     const was = process.env[name];
     process.env[name] = String(at.env[name]);
     t.after(() => { if (was === undefined) delete process.env[name]; else process.env[name] = was; });
   }
+  return (ids: readonly string[], beforeMs = Date.now() + 1000) => hermes.talk.endLeft(ids.map((id) => ({ id, home: at.dir, beforeMs })));
+}
+
+test("one command or session that cannot be ended keeps no other from it, and what is gone is no failure", async (t) => {
+  const at = await leaving(t, [agent("a")], {});
+  const endLeft = asking(t, at);
   const { gateway } = at;
   for (const id of ["old", "next", "two"]) gateway.chat(id, false);
   gateway.goesOn("old", "next");
@@ -106,12 +142,54 @@ test("one command or session that cannot be ended keeps no other from it, and wh
   const ended = [gateway.leave("next"), gateway.leave("two")];
   // It ends by itself between the list and the kill.
   gateway.after = (method) => { if (method === "process.list") gateway.left.delete(gone); };
-  const beforeMs = Date.now() + 1000;
-  const answers = await hermes.talk.endLeft(["old", "deleted", "two"].map((id) => ({ id, home: at.dir, beforeMs })));
+  const answers = await endLeft(["old", "deleted", "two"]);
   process.kill(-gone.pid, "SIGKILL");
   await areGone(...ended.map(({ pid }) => pid));
   assert.ok(undated.every(({ pid }) => lives(pid)));
   assert.deepEqual(answers.map(({ session }) => session), ["old", "deleted", "two"]);
   assert.match(answers[0]?.why ?? "", /^could not end 2 of its commands: proc_\w+ \(sleep 300\): Hermes does not say when it was started.*; proc_/u);
   assert.deepEqual([answers[1]?.why, answers[2]?.why, gateway.clients()], [undefined, undefined, 1]);
+});
+
+test("somebody else's turn in the session of an agent goes on, and the agent's own is ended or named", async (t) => {
+  const at = await leaving(t, [agent("a")], {});
+  const endLeft = asking(t, at);
+  const { gateway } = at;
+  const beforeMs = Date.now() - 5000;
+  gateway.chat("theirs", true, beforeMs + 1000);
+  gateway.chat("undated", true);
+  const before = { started_epoch: beforeMs / 1000 - 1 };
+  const spared = [gateway.leave("theirs"), gateway.leave("undated")];
+  const ended = [gateway.leave("theirs", before), gateway.leave("undated", before)];
+  const answers = await endLeft(["theirs", "undated"], beforeMs);
+  await areGone(...ended.map(({ pid }) => pid));
+  assert.ok(spared.every(({ pid }) => lives(pid)) && gateway.isRunning("theirs") && gateway.isRunning("undated"));
+  assert.ok(!gateway.calls.includes("session.interrupt"));
+  assert.equal(answers[0]?.why, undefined);
+  assert.match(answers[1]?.why ?? "", /^its turn goes on, and Hermes does not say when that began/u);
+
+  for (const [no, why] of [["stale_generation", undefined], ["denied", "its turn goes on: the gateway refused session.interrupt: denied"]] as const) {
+    gateway.chat(no, true, beforeMs - 1000);
+    gateway.refuse("session.interrupt", no);
+    // The gateway hung for a while, and its turn went on.
+    const late = gateway.leave(no);
+    assert.deepEqual(await endLeft([no], beforeMs), [{ session: no, ...(why === undefined ? {} : { why }) }]);
+    await areGone(late.pid);
+  }
+  gateway.refuse("session.interrupt", undefined);
+
+  // Somebody had written to it, and their turn begins as its own is over.
+  gateway.chat("next", true, beforeMs - 1000);
+  const own = gateway.leave("next");
+  let next: number | undefined;
+  gateway.after = (method) => {
+    if (method !== "session.interrupt") return;
+    gateway.chat("next", false);
+    gateway.chat("next", true, Date.now());
+    setTimeout(() => { next = gateway.leave("next").pid; }, 20);
+  };
+  assert.deepEqual(await endLeft(["next"]), [{ session: "next" }]);
+  await areGone(own.pid);
+  await sleep(500);
+  assert.ok(lives(next ?? 0) && gateway.isRunning("next"));
 });
