@@ -61,6 +61,7 @@ import { DoorFault } from "./grammar/errors.ts";
 import type { GraphWarning } from "./grammar/errors.ts";
 import type { JsonObject, JsonValue, NodeId } from "./grammar/types.ts";
 import { toGraph } from "./grammar/parse.ts";
+import { nodeId } from "./grammar/wire.ts";
 import { DEFAULT_RESTART_LIMIT, materialize, type LaunchArgs, type LaunchRefusal } from "./launch.ts";
 
 /** Which start of its key a child is: the run's `revision` then, unless that was none. */
@@ -174,6 +175,9 @@ export type Host = {
   /** The agents that have a seat now, by prompt key: one without a seat is not asked and the time it waits is no part of its
    * `timeout`; left out, every agent has one. */
   readonly seats?: readonly string[];
+  /** Whether a prompt of this agent goes on in an earlier round's session rather than start a new conversation. Left out,
+   *  the answer is whether its conversation holds an assistant turn. */
+  readonly resumes?: (key: string) => boolean;
   /** For a host that serves `repo` or `bead_close`. */
   readonly unkept?: Unkept;
 };
@@ -370,8 +374,8 @@ export function next(run: Run, seen: Seen, host: Host): Run {
   const children: Record<string, Child> = {};
   const ends: Record<string, ChildEnd> = {};
   const due: number[] = [];
-  const wake = (key: string, child: Child): ChildEnd | undefined => {
-    const woken = child.kind === "agent" ? agentNext(run, key, child, seen, host) : child.kind === "gate" ? gateNext(key, child, seen, nowMs) : execNext(key, child, seen, host);
+  const wake = (key: string, child: Child, drain = run.wave.drain): ChildEnd | undefined => {
+    const woken = child.kind === "agent" ? agentNext(run, Object.hasOwn(drain, nodeId(key.slice(0, key.lastIndexOf("#")))), key, child, seen, host) : child.kind === "gate" ? gateNext(key, child, seen, nowMs) : execNext(key, child, seen, host);
     if ("end" in woken) return woken.end;
     children[key] = woken.child;
     if (woken.wakeAtMs !== undefined) due.push(woken.wakeAtMs);
@@ -385,6 +389,10 @@ export function next(run: Run, seen: Seen, host: Host): Run {
   // One that gets its seat in this wake has been sent nothing yet, so a wake that has no more need of it takes it back.
   const unstarted = new Set(Object.entries(run.children).flatMap(([key, child]) => startOf(child) === undefined ? [key] : []));
   const move = wakeRun(run.launch, run.wave, { ends, said: (key) => saidBy(run, seen, key), attempts: (key) => attemptsOf(run, key), unstarted }, { nowMs, files, unkept, runDir });
+  // A drain window that opened in this wake stands already for what the agents of its step might be asked in it.
+  if (Object.keys(move.wave.drain).some((id) => !Object.hasOwn(run.wave.drain, id))) {
+    for (const [key, child] of Object.entries(run.children)) if (key in children) wake(key, child, move.wave.drain);
+  }
   const life = run.revision === undefined ? {} : { revision: run.revision };
   const answers = { ...run.answers };
 
@@ -429,7 +437,7 @@ function answerTo(gate: NodeId, answers: Record<string, string>): { readonly ans
 
 type Woken<C> = { readonly end: ChildEnd } | { readonly child: C; readonly wakeAtMs?: number | undefined };
 
-function agentNext(run: Run, key: string, child: AgentChild, seen: Seen, { nowMs, draw, files, seats }: Host): Woken<AgentChild> {
+function agentNext(run: Run, draining: boolean, key: string, child: AgentChild, seen: Seen, { nowMs, draw, files, seats, resumes }: Host): Woken<AgentChild> {
   const { launch: { restartLimit } } = run;
   const told = seen.rounds[promptId(key, child)];
   const startedAtMs = startOf(child);
@@ -440,6 +448,9 @@ function agentNext(run: Run, key: string, child: AgentChild, seen: Seen, { nowMs
   const move = stepAttempt(child.agent, child.asked === 0 ? undefined : told ?? { state: "running", turns: [] }, {
     launch: child.launch, nowMs, files, draw: draw(), restartLimit: restartLimit ?? Number.POSITIVE_INFINITY,
     seated: seats === undefined || seats.includes(lifeOf(key, child)),
+    resumes: () => resumes?.(lifeOf(key, child)) ?? (told?.turns ?? []).some((turn) => turn.role === "assistant"),
+    ...(child.note === undefined ? {} : { noted: child.note }),
+    draining,
   });
   if (move.kind === "settled") {
     const { settled, cutAtMs } = move;

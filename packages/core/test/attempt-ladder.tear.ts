@@ -58,7 +58,7 @@ type Round = {
   worked: boolean; billed: boolean; drafted: boolean; calls: number; tokens: number; rounds: number;
   end?: End | "capped"; walled?: true; killed?: true;
 };
-type Ask = { readonly rung: Rung | "opening"; readonly atMs: number; readonly dueMs: number; readonly note: string; readonly afterCap: boolean };
+type Ask = { readonly rung: Rung | "opening"; readonly atMs: number; readonly dueMs: number; readonly note: string; readonly afterCap: boolean; readonly did: boolean };
 type Snap = {
   /** Absent until the trial's first step picks it. */
   readonly bound: Bound | undefined;
@@ -235,7 +235,7 @@ class Child {
     this.nowMs += this.stallS * 1000;
     this.stallS = 0;
     this.sentAtMs = this.nowMs;
-    this.asks.push({ rung, atMs: this.nowMs, dueMs: this.dueMs, note: text, afterCap: this.last?.end === "capped" });
+    this.asks.push({ rung, atMs: this.nowMs, dueMs: this.dueMs, note: text, afterCap: this.last?.end === "capped", did: this.last?.worked === true || this.last?.drafted === true });
     this.turns.push({ role: "user", parts: [{ kind: "text", text }], answered: true, inputTokens: 0 });
     this.last = { worked: false, billed: false, drafted: false, calls: 0, tokens: 0, rounds: 0 };
     this.sent = id;
@@ -306,7 +306,21 @@ export default test<Act, undefined, { child: typeof child }>({
     assert(spent("restart") <= CAP.restart, "restart-cap", `resumed too often: ${story}`);
     assert(spent("correction") <= CAP.correction, "corrected-once", `corrected too often: ${story}`);
     assert(spent("none") === 0, "billed-is-not-free", `a death the provider billed was asked again without tool progress: ${story}`);
-    assert(asks.every((ask) => ask.note === prompt ? (ask.rung !== "correction" && ask.rung !== "bounded" || !ask.afterCap) : (ask.rung === "correction" || (ask.rung === "bounded" && ask.afterCap))), "asked-what-is-owed", `the wrong prompt: ${story}`);
+    // A note names the end that cut the work off: every bounded re-drive, and every round that worked or that the last
+    // prompt's note still stands for. Anything else is the task, as it stands, or a correction.
+    const isNote = (text: string): boolean => text.startsWith("The last round ended early: ");
+    let noted = false;
+    asks.forEach((ask) => {
+      if (ask.rung === "opening" || ask.rung === "none") assert(ask.note === prompt, "asked-what-is-owed", `the wrong prompt: ${story}`);
+      else if (ask.rung === "correction") assert(ask.note !== prompt && !isNote(ask.note), "asked-what-is-owed", `the wrong prompt: ${story}`);
+      else assert(ask.rung === "bounded" || ask.did || noted ? isNote(ask.note) : ask.note === prompt,
+        "asked-what-is-owed", `the wrong prompt (${ask.rung}): ${story}`);
+      noted = isNote(ask.note);
+    });
+    assert(asks.every((ask) => ask.rung !== "bounded" || (ask.note.includes("again") && ask.note.includes("Do not start over"))),
+      "bounded-says-why", `a bounded re-drive did not say why it was asked again: ${story}`);
+    assert(asks.every((ask) => ask.rung !== "restart" || !ask.did || (ask.note.includes("interrupted") && ask.note.includes("Do not start over"))),
+      "restart-says-why", `a restarted round that worked was not told why it was asked again: ${story}`);
     assert(asks.every((ask) => ask.atMs >= ask.dueMs), "backoff-honoured", `asked before the wait ended: ${story}`);
     assert(!overlapped, "one-prompt-in-flight", `asked while a round was running: ${story}`);
     assert(early.length === 0, "full-wall", `its wall fell too early, at ${early.join()}: ${story}`);

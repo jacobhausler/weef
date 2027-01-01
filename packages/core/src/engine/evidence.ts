@@ -75,6 +75,12 @@ export function toolProgress(turns: readonly Turn[]): boolean {
   return attemptTurns(turns).some((turn) => turn.role === "assistant" && turn.parts.some((part) => part.kind === "toolCall"));
 }
 
+/** Whether this attempt has an assistant turn that said or started something: an empty unanswered placeholder is no reply. */
+export function repliedIn(turns: readonly Turn[]): boolean {
+  return attemptTurns(turns).some((turn) => turn.role === "assistant"
+    && (turn.answered || turn.parts.some((part) => part.kind !== "text" || part.text.trim() !== "")));
+}
+
 /** Whether the current attempt blew a limit its node declared, on API calls served or the input
  *  tokens the seat reported; an attempt starts from none. */
 export function ceilingBlown(
