@@ -13,7 +13,7 @@ const beginsWith = (text: string, start: string): boolean =>
   text.startsWith(start) && !(/[\p{L}\p{M}\p{N}_]$/u.test(start) && /^[\p{L}\p{M}\p{N}_]/u.test(text.slice(start.length)));
 
 /** A context that begins with the shared one does not get it again. The two are compared as they come out with the `values` of the
- *  launch, and where the shared one has none of them in it, any beginning counts. */
+ *  launch, and where the shared one has none of them in it, also as they are written, when any beginning counts. */
 export function bakeDefaults(graph: Dict, values: Readonly<Record<string, string>> = {}): Dict {
   const said = (context: string): string => String(withValues({ context }, values)["context"]);
   const defaults = obj(graph["defaults"]) ?? {};

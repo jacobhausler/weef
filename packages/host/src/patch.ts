@@ -12,8 +12,8 @@ export function graphOf({ launch: { graph } }: Run): Json {
   return defaults === undefined ? rest : { ...rest, run_context: { defaults } };
 }
 
-/** The graph of a run, to be saved and started with other `values` than the run's own: those are in the context that the steps share
- *  too, as they are in the steps. */
+/** The graph of a run, to be saved: the run's own `values` are in the context that the steps share too, as they are in the steps, so
+ *  that it starts with others or with none. */
 export function graphToSave(run: Run, values: unknown): Json {
   const graph = graphOf(run);
   const shared = graph["defaults"];

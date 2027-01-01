@@ -88,6 +88,7 @@ test("a patch changes its step alone after a whole graph that brought a value of
   const publish = { goal: "Publish now.", context: `${SHARED} Be loud.` };
   assert.deepEqual((await at.ok("amend", run, "--patch", JSON.stringify({ nodes: { publish } }))).changed, ["publish"]);
   assert.deepEqual((await keptOf(at, run)).contexts, { plan: "All on rain.", publish: "All on rain. Be loud." });
+  assert.deepEqual((await at.ok("library", "kept")).graph.defaults, { context: "All on rain." });
   await at.ok("stop", run);
 });
 

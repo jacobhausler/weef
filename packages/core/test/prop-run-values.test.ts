@@ -372,3 +372,10 @@ test("a graph that includes a saved graph fills the saved steps only, and leaves
   assert.equal(nodes.find((node) => node["id"] === "own")?.["output"], "own {run.x}");
   assert.equal(nodes.find((node) => node["id"] === "sub__e")?.["output"], "said v");
 });
+
+test("a value that goes on with the last word of a shared context without one leaves that in front", () => {
+  const graph = { name: "brief", defaults: { context: "Be brief" }, nodes: [{ id: "a", type: "agent", goal: "go", context: "{run.how}" }] };
+  const opened = open(graph, opening({ runContext: { how: "Be briefer than that." } }), host);
+  assert.ok("run" in opened, "refused" in opened ? opened.refused.error : "");
+  assert.deepEqual(contextsIn(opened.run.launch.graph as JsonObject), ["Be brief\n\nBe briefer than that."]);
+});
